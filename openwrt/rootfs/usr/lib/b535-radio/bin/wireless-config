@@ -1,0 +1,36 @@
+#!/bin/sh
+set -eu
+umask 077
+[ "$#" = 3 ] || exit 2
+iface=$1; dir=$2; out=$3
+case "$iface" in wlan0) section=default_radio0; radio=radio0;; wlan5) section=default_radio1; radio=radio1;; *) exit 2;; esac
+fail() { echo "wireless: $*" >&2; exit 1; }
+get() { uci -q -c "$dir" get "wireless.$1"; }
+[ "$(get "$section")" = wifi-iface ] || fail 'wifi-iface missing'
+[ "$(get "$section.device")" = "$radio" ] || fail 'wrong device'
+[ "$(get "$section.ifname")" = "$iface" ] || fail 'wrong interface'
+[ "$(get "$section.mode")" = ap ] || fail 'only AP mode supported'
+[ "$(get "$radio.type")" = b535_hisi ] || fail 'wrong driver'
+channel=$(get "$radio.channel")
+case "$iface:$channel" in
+ wlan0:1|wlan0:2|wlan0:3|wlan0:4|wlan0:5|wlan0:6|wlan0:7|wlan0:8|wlan0:9|wlan0:10|wlan0:11) :;;
+ wlan5:36|wlan5:40|wlan5:44|wlan5:48) :;;
+ *) fail 'unsupported channel for this B535 radio';;
+esac
+encryption=$(get "$section.encryption")
+case "$encryption" in psk2|psk-mixed) :;; *) fail 'supported encryption: WPA2-PSK or WPA/WPA2 mixed';; esac
+ssid=$(get "$section.ssid"); key=$(get "$section.key")
+bytes=$(printf '%s' "$ssid" | wc -c)
+[ "$bytes" -ge 1 ] && [ "$bytes" -le 32 ] || fail 'SSID must be 1-32 UTF-8 bytes'
+[ "$(printf '%s' "$ssid" | LC_ALL=C tr -d '\000-\037\177')" = "$ssid" ] || fail 'SSID contains control characters'
+[ "${#key}" -ge 8 ] && [ "${#key}" -le 63 ] || fail 'WPA2 key must be 8-63 ASCII characters'
+[ "$(printf '%s' "$key" | LC_ALL=C tr -cd '\040-\176')" = "$key" ] || fail 'WPA2 key must be ASCII'
+while IFS= read -r line; do
+ case "$line" in
+  ssid=*) printf '%s\n' "ssid=$ssid";;
+  channel=*) printf '%s\n' "channel=$channel";;
+  wpa=*) [ "$encryption" = psk-mixed ] && printf '%s\n' 'wpa=3' || printf '%s\n' 'wpa=2';;
+  wpa_passphrase=*) printf '%s\n' "wpa_passphrase=$key";;
+  *) printf '%s\n' "$line";;
+ esac
+done < "/usr/lib/b535-radio/config/hostapd-$iface.conf" > "$out"

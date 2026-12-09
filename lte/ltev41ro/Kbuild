@@ -1,0 +1,2 @@
+obj-m += ltev41ro.o
+ltev41ro-y := v41-main.o icc_ops.o state107.o unsolicited121.o head920.o head112.o head60.o pdp80.o cid1addr.o lcacell-confirm.o

@@ -1,0 +1,25 @@
+{
+  "luci-app-huawei-radio": {
+    "description": "Huawei Wi-Fi, LTE and Ethernet controls",
+    "read": {
+      "ubus": {
+        "huawei": [
+          "status",
+          "wifi_status",
+          "interfaces",
+          "apn_status"
+        ]
+      }
+    },
+    "write": {
+      "ubus": {
+        "huawei": [
+          "set_lte",
+          "set_wifi",
+          "auto_apn",
+          "set_mobile_data"
+        ]
+      }
+    }
+  }
+}

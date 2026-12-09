@@ -1,0 +1,57 @@
+config B535_RADIO_SECUREC
+	bool "B535 radio secure memory/string API"
+	depends on ARM
+	help
+	  Reference Huawei bounded copy, fill and string-copy functions.
+
+config B535_RADIO_RESERVE_ALLOCATOR
+	bool "Experimental B535 indexed allocator"
+	depends on ARM
+	help
+	  Reconstructed indexed allocation API; serialized callers required.
+
+config B535_RADIO_KMSG
+	bool "B535 radio messages in Linux kernel log"
+	depends on ARM && B535_RADIO_SECUREC
+	help
+	  Own printk backend for the Huawei variadic logging API.
+
+config B535_RADIO_ARP_CHECK
+	bool "B535 ARP bridge identity check"
+	depends on ARM && B535_RADIO_SECUREC && INET && BRIDGE
+	help
+	  Real bounded Ethernet/IPv4 ARP check using the bridge master.
+
+config B535_RADIO_AT_READ
+	bool "B535 read-only AT radio statistics bridge"
+	depends on ARM && MODULES && SYSFS && B535_RADIO_SECUREC
+	help
+	  Real callback registry and bounded two-byte packet/RSSI queries.
+
+config B535_RADIO_ATP
+	bool "B535 ATP protocol25 transport"
+	depends on ARM && MODULES && NET && B535_RADIO_SECUREC
+	help
+	  Netlink event transport and registered receive callbacks.
+
+config B535_RADIO_VENDOR_FEATURES_OFF
+	bool "B535 vendor CLAT and HiGame deliberately unavailable"
+	depends on ARM && B535_RADIO_SECUREC
+	help
+	  Native disabled-path contract. Does not provide translation or rules.
+
+config B535_RADIO_SPE_OFF
+	bool "B535 software datapath with hardware SPE unavailable"
+	depends on ARM && B535_RADIO_SECUREC
+	help
+	  Select native guarded Linux fallback, allocate no accelerator ports.
+
+config B535_RADIO_NETDEV_ABI_EXPERIMENT
+ bool "Experimental native radio netdev feature cohort"
+ depends on ARM && NET && NETFILTER_ADVANCED
+ select WIRELESS_EXT
+ select WEXT_PRIV
+ select NET_SCHED
+ select DCB
+ select VLAN_8021Q
+ select NETFILTER_INGRESS

@@ -1,0 +1,69 @@
+#!/bin/sh
+# LuCI status. UCI is the configured source. hostapd is the live source.
+# If hostapd_cli fails, state is UNAVAILABLE and stations is [].
+set -eu
+UCI=${B535_UCI:-uci}
+CLI=${B535_HOSTAPD_CLI:-/usr/lib/b535-radio/bin/hostapd_cli}
+CTRL=${B535_CTRL:-/tmp/b535-netifd}
+CLIENTS=${B535_CLIENTS:-/usr/libexec/b535-wifi-clients}
+
+uci_get() {
+	"$UCI" -q get "$1" 2>/dev/null || true
+}
+json_escape() {
+	printf '%s' "$1" | awk '{
+		gsub(/\\/,"\\\\"); gsub(/"/,"\\\"")
+		printf "%s", $0
+	}'
+}
+
+one() {
+	section=$1
+	radio=$2
+	iface=$3
+	band_label=$4
+	band_id=$5
+	fallback_ch=$6
+	ssid=$(uci_get "wireless.${section}.ssid")
+	ch_uci=$(uci_get "wireless.${radio}.channel")
+	ht_uci=$(uci_get "wireless.${radio}.htmode")
+	disabled=$(uci_get "wireless.${section}.disabled")
+	radio_disabled=$(uci_get "wireless.${radio}.disabled")
+	enc=$(uci_get "wireless.${section}.encryption")
+	status=$("$CLI" -p "$CTRL/ctrl-$iface" status 2>/dev/null) || status=''
+	val() { printf '%s\n' "$status" | sed -n "s/^$1=//p" | head -n 1; }
+	state=$(val state)
+	live_ssid=$(val 'ssid\[0\]')
+	[ -n "$live_ssid" ] || live_ssid=$(val ssid)
+	live_ch=$(val channel)
+	count=$(val 'num_sta\[0\]')
+	[ -n "$count" ] || count=$(val num_sta)
+	case "$count" in
+	''|*[!0-9]*) count=0;;
+	esac
+	case "$live_ch" in
+	''|*[!0-9]*) live_ch=${ch_uci:-$fallback_ch};;
+	esac
+	[ -n "$state" ] || state=UNAVAILABLE
+	off=0
+	if [ "$disabled" = 1 ] || [ "$radio_disabled" = 1 ]; then
+		state=DISABLED
+		off=1
+	fi
+	stations=$("$CLIENTS" "$iface" "$CTRL" 2>/dev/null || true)
+	case "$stations" in
+	\[*\]) ;;
+	*) stations='[]';;
+	esac
+	printf '{"section":"%s","radio":"%s","interface":"%s","band":"%s","band_id":"%s","configured_ssid":"%s","ssid":"%s","encryption":"%s","state":"%s","channel":%s,"htmode":"%s","disabled":%s,"clients":%s,"stations":%s}' \
+		"$section" "$radio" "$iface" "$band_label" "$band_id" \
+		"$(json_escape "$ssid")" "$(json_escape "${live_ssid:-$ssid}")" \
+		"$(json_escape "${enc:-psk2}")" "$state" "$live_ch" \
+		"$(json_escape "$ht_uci")" "$off" "$count" "$stations"
+}
+
+printf '%s' '{"config_source":"/etc/config/wireless","mesh":"not_offered","ax":"not_offered","radios":['
+one default_radio0 radio0 wlan0 '2.4 GHz' 2g 6
+printf '%s' ','
+one default_radio1 radio1 wlan5 '5 GHz' 5g 36
+printf '%s\n' ']}'

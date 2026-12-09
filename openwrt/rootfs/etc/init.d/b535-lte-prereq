@@ -1,0 +1,90 @@
+#!/bin/sh /etc/rc.common
+# Explicitly tested software prerequisites only. No bearer, routes or DMA.
+START=98
+
+start() {
+ umask 077
+ P=/sys/module/b535_packet_v41/parameters
+ R=/tmp/b535-lte-prereq
+ mkdir -p "$R"
+ (
+  set -eu
+  kernel_notes=$(sha256sum /sys/kernel/notes)
+  case "${kernel_notes%% *}" in
+   aba5b7871e7ef497a14e41e829acfb0a9c25f807d307d4a6bdb1a9fd5a7979eb|\
+   54950c82409371af5e337367ae5bdc6e4c9c19ac2f6c126a67249d398320b99a|\
+   4635b6cefef5f919577a058251e91930ee894721cb6575139c5c884a209ed710|\
+   02c11d55140433b39a03a2e5d251798886a15fff84490ca75bdda03f1c87f296|\
+   6c431212ae621ee653599d668de7762ab66a9bbe842232de91bfb17b5b759c1c|\
+   3127aefb0fa94d22a9b04b0b125269af4b5cdce82e0eab3cd2b2f54c07075de7|\
+   91566024f882a3f46b4978de03cd22dbfd592038a2fbbf53623ff1f459f9cf8f|\
+   87d7d9577a171f1c5f6e789d69370316620dc912f2ef6c0569fdda19987771cf|\
+   9c04dacc4b1735fc9165ed413a328e929d08bdc559b6d5e7b4bfbb8ba9b0b0f2)
+    register_dormant=0 ;;
+   18b692d018760567430cd159ad1aa2195908f0c53ee67144555a14227d27b0a8|\
+   c00340db8b1e6cdec3cd7d88babc8b59909b1fbf61de228013fb1d68d633d3c8|\
+   363542a7623dc880a5bf66d63ba9e3ec784a71ef04cb5dc5e13e448d87818004|\
+   cd08f6c390b9bfcfe5a68939712367a95c108e8fd59a6b382e056f5eb4fe8a82|\
+   925d5fb4c731282b867077c36933e8032d0a1a013f9b2a3ca448d6228ebd6ec9|\
+   a71e1c591a6536856a28490aad100e4d43defe70eb9549e02b8f2919ae1e5105|\
+   ea09f873a2d24b2a91b1ffc30b37658948bc99f484b9b50d76119bfb893086fa)
+    register_dormant=1 ;;
+   *) grep -Fxq "${kernel_notes%% *}" /etc/b535-kernel-notes.allow 2>/dev/null || { echo 'unsupported kernel identity' >&2; exit 1; }
+    register_dormant=0 ;;
+  esac
+  if ! grep -q 'stage=10 .*core=1 backend=1 rtc=1' "$P/run"; then
+   echo 1 > "$P/run"
+  fi
+  grep -q 'stage=10 .*core=1 backend=1 rtc=1' "$P/run"
+  if [ "$register_dormant" = 1 ]; then
+   if ! grep -q 'registered=1 rc=0' "$P/dormant_status"; then
+    echo 1 > "$P/dormant_register"
+   fi
+   grep -q 'registered=1 rc=0' "$P/dormant_status"
+   [ -d /sys/class/net/rmnet0 ]
+  fi
+  if [ ! -d /sys/module/ltev41ro ]; then
+   M=/lib/modules/4.14.280+/ltev41ro.ko
+   [ "$(sha256sum "$M" | awk '{print $1}')" = 2877fa486a9b3aaceefdacaa49c1205fd6e7c4a51cdacac926f5e50670ce580a ]
+   cp "$M" "$R/ltev41ro.ko"
+   chmod 600 "$R/ltev41ro.ko"
+   /usr/lib/b535-radio/bin/load-module "$R/ltev41ro.ko" 'allow_serial_tag_reuse=1' 
+  fi
+  Q=/sys/module/ltev41ro/parameters
+  pairs='sysmode:sysmode eps:eps state:state cid1:cid1'
+  [ ! -f /tmp/online/b535-lte-control-evidence-v2/manual-context-queries ] || pairs='sysmode:sysmode eps:eps'
+  for pair in $pairs; do
+   name=${pair%:*}; prefix=${pair#*:}
+   if [ "$(cat "$Q/${prefix}_attempted")" = N ]; then
+    echo "$name" > "$Q/query"
+    sleep 2
+   fi
+   received=$(cat "$Q/${prefix}_received")
+   query_result=$(cat "$Q/${prefix}_result")
+   if [ "$received" != Y ] || [ "$query_result" != 0 ]; then
+    echo "$name: received=$received result=$query_result" >&2
+    exit 1
+   fi
+  done
+  cat "$P/run"
+  cat "$P/dormant_status"
+  for name in eps_registered state_valid cid1_valid; do
+   printf '%s=' "$name"; cat "$Q/$name"
+  done
+  blocked=$(cat "$Q/blocked") || blocked=unavailable
+  transport_error=$(cat "$Q/transport_error") || transport_error=unavailable
+  printf 'blocked=%s\ntransport_error=%s\n' "$blocked" "$transport_error"
+  if [ "$blocked" != N ] || [ "$transport_error" != 0 ]; then
+   echo 'LTE transport is unavailable' >&2
+   exit 1
+  fi
+  if [ -f /tmp/online/b535-lte-control-evidence-v2/manual-context-queries ]; then
+   echo 'prerequisites_ready=transport_only context_queries=deferred data=disabled'
+  else
+   echo 'prerequisites_ready=1 data=disabled'
+  fi
+ ) > "$R/status" 2>&1
+ rc=$?
+ [ "$rc" = 0 ] || echo "prerequisites_failed=$rc" >> "$R/status"
+ return "$rc"
+}

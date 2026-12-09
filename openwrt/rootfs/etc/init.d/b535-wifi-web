@@ -1,0 +1,39 @@
+#!/bin/sh /etc/rc.common
+
+START=98
+
+wifi_http_listening() {
+	awk '$2 == "0109A8C0:0050" && $4 == "0A" { found=1 } END { exit !found }' /proc/net/tcp
+}
+
+boot() {
+	local elapsed=0
+	# Radio preparation owns this marker. Allow it to arrive before S99.
+	while [ ! -f /tmp/b535-radio/ready ]; do
+		if [ "$elapsed" -ge 60 ]; then
+			logger -t b535-wifi-web "Radio preparation did not report ready within 60 seconds"
+			return 1
+		fi
+		sleep 2
+		elapsed=$((elapsed + 2))
+	done
+
+	case " $(uci -q get uhttpd.main.listen_http) " in
+		*" 192.168.9.1:80 "*) ;;
+		*) return 0 ;;
+	esac
+	if ! ip -4 addr show dev br-wifi | grep -q 'inet 192\.168\.9\.1/'; then
+		logger -t b535-wifi-web "Wi-Fi gateway 192.168.9.1 is missing from br-wifi"
+		return 1
+	fi
+	wifi_http_listening && return 0
+	# S60uhttpd can run before the Wi-Fi bridge acquires its address.
+	logger -t b535-wifi-web "Wi-Fi gateway is ready, reopening the configured HTTP listeners"
+	/etc/init.d/uhttpd enabled && /etc/init.d/uhttpd restart || return 1
+	for elapsed in 1 2 3 4 5; do
+		sleep 1
+		wifi_http_listening && return 0
+	done
+	logger -t b535-wifi-web "uhttpd did not bind 192.168.9.1:80 after restart"
+	return 1
+}

@@ -1,0 +1,3 @@
+config MTD_VIRT_CONCAT
+	bool "Device-tree MTD concatenation for B535 NAND root"
+	depends on MTD && OF

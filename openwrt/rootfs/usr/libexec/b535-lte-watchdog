@@ -1,0 +1,110 @@
+#!/bin/sh
+# b535-lte-watchdog — run by /etc/init.d/b535-lte-up (procd, respawn), one pass every 20 s.
+#  1. interface down -> bring "Мобильная сеть" up once the modem is registered
+#  2. bearer lost / re-addressed (3 confirmed checks in a row) -> b535-modem reconnect
+#  3. modem that was registered in this boot has no network (interface up OR down):
+#     after search_min re-trigger the search by changing the band set (the only re-attach that
+#     works, see MODEMCTL.md), again after 2*search_min; after reboot_min reboot the router,
+#     at most max_reboots times in a row (counter reset after 30 min OK).
+#     Settings: /etc/config/b535_watchdog (LuCI: Сеть → Мобильная сеть → Сторож связи),
+#     read every pass. enabled=0 turns off part 3 only. search_min/reboot_min 0 = off.
+L=/sys/module/ltev41ro/parameters
+S=/etc/b535-modem; T=/tmp/b535-modem; mkdir -p $S $T
+CLI_LOCK=/tmp/b535-modem.cli.lock
+miss=0; nosvc_since=0; toggled=0; reg_since=0; restore_pending=0
+up() { cut -d. -f1 /proc/uptime; }
+num() { case "$1" in ''|*[!0-9]*) echo "$2" ;; *) _n=${1#"${1%%[!0]*}"}; echo "${_n:-0}" ;; esac; }   # decimal, no octal
+cfg() {
+	en=$(num "$(uci -q get b535_watchdog.lte.enabled)" 1)
+	search=$(( $(num "$(uci -q get b535_watchdog.lte.search_min)" 4) * 60 ))
+	rebt=$(( $(num "$(uci -q get b535_watchdog.lte.reboot_min)" 12) * 60 ))
+	maxr=$(num "$(uci -q get b535_watchdog.lte.max_reboots)" 2)
+}
+state() { echo "$1 $(( nosvc_since ? $(up) - nosvc_since : 0 )) $toggled" > $T/wd-state.tmp && mv -f $T/wd-state.tmp $T/wd-state; }
+# Query the desired mask again in case settings changed since the failed restore.
+restore_bands() (
+	. /usr/lib/b535-modem/modem.sh
+	full=$(uci -q get network.lte.bands)
+	full=${full:-$B5_LMASK_ALL}
+	[ "$(b5_bands_get)" = "mask=$full" ] || b5_bands_set "$full"
+)
+# network presence check + recovery; caller holds the lock. rc 0 registered, 1 no network, 2 unknown
+nosvc_pass() {
+	if [ "$restore_pending" = 1 ] && restore_bands; then
+		restore_pending=0
+	fi
+	plmn=$(. /usr/lib/b535-modem/modem.sh; b5_plmn 2>/dev/null); prc=$?
+	case "$prc" in 0|1) ;; *) reg_since=0; return 2 ;; esac                # query failed: proves nothing
+	if [ $prc = 0 ]; then
+		nosvc_since=0; toggled=0; state ok
+		touch $T/was-registered
+		[ $reg_since = 0 ] && reg_since=$(up)
+		# reboot counter is cleared after 30 min of continuous network
+		[ $(( $(up) - reg_since )) -ge 1800 ] && [ -s $S/autoreboots ] && [ "$(cat $S/autoreboots)" != 0 ] && { echo 0 > $S/autoreboots; sync; }
+		return 0
+	fi
+	reg_since=0
+	[ $nosvc_since = 0 ] && nosvc_since=$(up)
+	gone=$(( $(up) - nosvc_since ))
+	[ "$en" = 1 ] && [ "$search" -gt 0 ] || { nosvc_since=0; toggled=0; state off; return 1; }
+	state nosvc
+	[ -f $T/was-registered ] || return 1   # never had network this boot (no SIM etc.): nothing to recover
+	if [ $search -gt 0 ] && [ $toggled -lt 2 ] && [ $gone -ge $(( search * (toggled + 1) )) ]; then
+		toggled=$((toggled+1))
+		logger -t b535-lte-up "modem without network for $((gone/60)) min, re-triggering search (band toggle $toggled/2)"
+		if ( . /usr/lib/b535-modem/modem.sh
+		  full=$(uci -q get network.lte.bands); full=${full:-$B5_LMASK_ALL}
+		  tmp=0000000000000004; [ "$full" = $tmp ] && tmp=0000000000000001
+		  b5_bands_set $tmp >/dev/null 2>&1; sleep 5
+		  b5_bands_set "$full" || { sleep 2; b5_bands_set "$full"; } ) >/dev/null 2>&1; then
+			restore_pending=0
+		else
+			restore_pending=1
+			logger -t b535-lte-up 'Could not restore LTE band mask after search. Will retry.'
+		fi
+		return 1                        # give the new search a pass before any reboot
+	fi
+	if [ "$toggled" -eq 2 ] && [ "$rebt" -gt 0 ] && [ "$gone" -ge "$rebt" ]; then
+		n=$(num "$(cat $S/autoreboots 2>/dev/null)" 0)
+		if [ "$n" -lt "$maxr" ]; then
+			echo $((n+1)) > "$S/autoreboots.next" && mv -f "$S/autoreboots.next" "$S/autoreboots" || return 1
+			sync
+			logger -t b535-lte-up "modem without network for $((gone/60)) min (try $((n+1))/$maxr): rebooting"
+			state reboot; reboot; exit 0
+		fi
+	fi
+	return 1
+}
+exec 5>>$CLI_LOCK   # fd 9 is used by b5_xact
+
+while :; do
+	sleep 20
+	[ -d $L ] || continue
+	cfg
+	if ! ubus call network.interface.lte status 2>/dev/null | grep -q '"up": true'; then
+		[ "$(cat $L/eps_registered 2>/dev/null)" = Y ] || echo eps > $L/query 2>/dev/null
+		sleep 3
+		if [ "$(cat $L/eps_registered 2>/dev/null)" = Y ] || [ -w /proc/b535_modemctl ]; then
+			ubus call network.interface.lte up
+		fi
+		# interface down for a long time with no network must also lead to recovery
+		if [ -w /proc/b535_modemctl ] && flock -n 5; then nosvc_pass; flock -u 5; fi
+		continue
+	fi
+	[ -w /proc/b535_modemctl ] || continue
+	# a user operation is running: do not interfere (lock held for this whole pass)
+	flock -n 5 || { miss=0; continue; }
+
+	# --- 3. network presence (COPS) ---
+	nosvc_pass || { flock -u 5; continue; }
+
+	# --- 2. bearer ---
+	cur=$(ip -4 -o addr show dev wwan0 2>/dev/null | awk '{print $4}' | cut -d/ -f1)
+	mip=$(. /usr/lib/b535-modem/modem.sh; b5_ip 2>/dev/null); rc=$?
+	if [ -n "$cur" ] && [ $rc != 2 ] && [ "$mip" != "$cur" ]; then miss=$((miss+1)); else miss=0; fi
+	flock -u 5                    # reconnect takes the lock itself
+	if [ $miss -ge 3 ]; then
+		miss=0; logger -t b535-lte-up "bearer $cur -> ${mip:-none}, reconnect"
+		/usr/bin/b535-modem reconnect >/dev/null 2>&1
+	fi
+done

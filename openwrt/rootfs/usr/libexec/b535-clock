@@ -1,0 +1,90 @@
+#!/bin/sh
+# Bootstrap time before TLS without accepting unauthenticated network time.
+set -eu
+LC_ALL=C
+TZ=UTC
+export LC_ALL TZ
+build_epoch=1794345281
+minimum=1767225600
+maximum=2145916800
+state=/tmp/online/b535-own414-autostart/clock
+native=/tmp/online/b535-own414-autostart/clock/native-epoch
+status=/tmp/b535-clock.status
+
+valid() {
+ case "$1" in ''|*[!0-9]*) return 1;; esac
+ test "${#1}" -le 10 && test "$1" -ge "$minimum" && test "$1" -le "$maximum"
+}
+read_epoch() {
+ test -f "$1" && test ! -L "$1" || return 1
+ value=$(cat "$1")
+ valid "$value" || return 1
+ printf '%s\n' "$value"
+}
+persist() {
+ value=$1
+ trust=${2:-hint}
+ valid "$value" || return 1
+ mkdir -p "$state"
+ test ! -L "$state" && test ! -L "$state/last-good-epoch" || return 1
+ previous=$(read_epoch "$state/last-good-epoch" 2>/dev/null || true)
+ if test "$trust" != verified && test -n "$previous" && test "$previous" -ge "$value"; then return 0; fi
+ umask 077
+ printf '%s\n' "$value" > "$state/.epoch.$$"
+ mv -f "$state/.epoch.$$" "$state/last-good-epoch"
+ sync
+}
+report() {
+ printf 'source=%s epoch=%s\n' "$1" "$(date -u +%s)" > "$status"
+}
+seed() {
+ current=$(date -u +%s)
+ # Never silently move an implausibly future system clock backwards.
+ test "$current" -le "$maximum" || { echo 'Current clock exceeds supported range; manual correction required.' >&2; return 1; }
+ chosen=$build_epoch
+ source=public-build-floor
+ last=$(read_epoch "$state/last-good-epoch" 2>/dev/null || true)
+ if test -n "$last" && test "$last" -gt "$chosen"; then chosen=$last; source=last-good; fi
+ captured=$(read_epoch "$native" 2>/dev/null || true)
+ if test -n "$captured" && test "$captured" -gt "$chosen"; then chosen=$captured; source=native-capture-hint; fi
+ if test "$current" -gt "$chosen"; then chosen=$current; source=current; fi
+ valid "$chosen" || return 1
+ if test "$chosen" -gt "$current"; then date -u -s "@$chosen" >/dev/null; fi
+ # Build/native clock values are hints, not authenticated last-good measurements.
+ # Native firmware may expose local time as UTC; only HTTPS may persist last-good.
+ report "$source"
+}
+https_sync() {
+ seed
+ # Fixed helper verifies CA+hostname and never follows a redirect to HTTP.
+ header=$(/usr/libexec/b535-https-date) || return 1
+ case "$header" in ???', '??' '???' '????' '??':'??':'??' GMT') ;; *) echo 'Invalid authenticated Date header.' >&2; return 1;; esac
+ epoch=$(date -u -D '%a, %d %b %Y %H:%M:%S GMT' -d "$header" +%s) || return 1
+ valid "$epoch" || { echo 'Authenticated time outside supported range.' >&2; return 1; }
+ # An authenticated server may correct a timezone-biased native clock backwards.
+ # Seed selection never lowers time; only this CA+hostname-verified path may do so.
+ date -u -s "@$epoch" >/dev/null
+ persist "$epoch" verified
+ report https-verified
+}
+wait_sync() {
+ left=120
+ while test "$left" -gt 0; do
+  if ip -4 route show default | grep -q 'dev wwan-test0'; then break; fi
+  sleep 2; left=$((left-2))
+ done
+ test "$left" -gt 0 || return 1
+ attempts=3
+ while test "$attempts" -gt 0; do
+  if https_sync; then return 0; fi
+  attempts=$((attempts-1))
+  test "$attempts" -eq 0 || sleep 4
+ done
+ return 1
+}
+case "${1:-}" in
+ seed) seed ;;
+ sync) https_sync ;;
+ wait-sync) wait_sync ;;
+ *) echo 'Usage: b535-clock {seed|sync|wait-sync}' >&2; exit 2 ;;
+esac

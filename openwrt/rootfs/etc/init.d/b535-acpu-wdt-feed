@@ -1,0 +1,13 @@
+#!/bin/sh /etc/rc.common
+# Hi6932: the native firmware pings its watchdog every 15 s, which reloads hardtimer
+# "acpu wdt" (0x2001b020, LOAD 0x1e0000 = 60 s). After the handoff to this kernel nobody
+# reloaded it, and the SoC was reset ~3060 s after the last native ping (uptime ~3159 s).
+# b535_tkick.ko reloads the timer every 15 s, as the native driver does.
+START=01
+module=/lib/modules/4.14.280+/b535_tkick.ko
+
+start() {
+	[ -e /proc/b535_tkick ] && return 0
+	/usr/lib/b535-radio/bin/load-module "$module" "" &&
+		printf '<5>b535-acpu-wdt-feed: started\n' > /dev/kmsg
+}

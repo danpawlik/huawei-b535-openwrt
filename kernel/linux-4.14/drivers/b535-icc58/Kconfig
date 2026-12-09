@@ -1,0 +1,14 @@
+config B535_ICC58
+ bool "B535 permanent ICC integration (root boot trial gated)"
+ default y
+ depends on ARM && OF
+ help
+   Built-in permanent providers/consumers. Transport is OFF unless root
+   supplies b535_icc60.activate=1 for a reviewed hardware trial.
+config B535_NATIVE_DISABLED_RESET
+ bool "Native disabled reset-status getter (no recovery)"
+ depends on B535_ICC58
+ default y
+ help
+   Exact disabled-feature adp_reset getter: returns 1. No reset monitoring
+   or recovery, and no modem readiness claim.

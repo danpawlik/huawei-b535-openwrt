@@ -1,0 +1,59 @@
+#!/bin/sh
+set -eu
+umask 077
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+fail() { echo "$*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] && { [ "$#" = 3 ] || [ "$#" = 5 ]; } || exit 2
+iface=$1; ssid=$2; pass=$3; channel=${4:-}; encryption=${5:-psk2}
+case "$iface" in wlan0) section=default_radio0;; wlan5) section=default_radio1;; *) fail 'Неизвестный интерфейс';; esac
+B=/usr/lib/b535-radio; R=/tmp/b535-radio
+[ "$(sha256sum /sys/kernel/notes | awk '{print $1}')" = "$(cat "$B/kernel-notes.sha256")" ] || fail 'Неподходящее ядро'
+mkdir "$R/settings.lock" 2>/dev/null || fail 'Настройки уже применяются'
+stage=$R/settings.lock
+trap 'rm -rf "$stage"; rm -f /etc/config/wireless.b535-new' EXIT
+[ -f "$R/ready" ] && [ -f "$R/hostapd-$iface.conf" ] || fail 'Wi-Fi ещё не запущен'
+cp /etc/config/wireless "$stage/wireless"
+uci -q -c "$stage" set "wireless.$section.ssid=$ssid"
+if [ -n "$pass" ]; then uci -q -c "$stage" set "wireless.$section.key=$pass"; fi
+[ -n "$channel" ] && uci -q -c "$stage" set "wireless.$( [ "$iface" = wlan0 ] && echo radio0 || echo radio1 ).channel=$channel"
+[ -n "$encryption" ] && uci -q -c "$stage" set "wireless.$section.encryption=$encryption"
+uci -q -c "$stage" commit wireless
+old=$R/hostapd-$iface.conf
+old_channel=$(sed -n 's/^channel=//p' "$old" | head -n1)
+"$B/bin/wireless-config" "$iface" "$stage" "$stage/hostapd.conf" || fail 'Настройки отклонены'
+cp "$stage/wireless" /etc/config/wireless.b535-new
+chmod 600 /etc/config/wireless.b535-new
+cp "$old" "$stage/previous.conf"
+cp "$stage/hostapd.conf" "$old"
+restart_radio() {
+ pidfile="$R/hostapd-$iface.pid"
+ if [ -s "$pidfile" ]; then
+  kill -TERM "$(cat "$pidfile")" 2>/dev/null || true
+ else
+  for pid in $(pidof hostapd 2>/dev/null || true); do
+   cmd=$(tr '\000' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)
+   case "$cmd" in *"hostapd-$iface.conf"*) kill -TERM "$pid" 2>/dev/null || true; break;; esac
+  done
+ fi
+ for _ in 1 2 3 4 5; do
+  "$B/bin/hostapd_cli" -p "$R/ctrl-$iface" status >/dev/null 2>&1 || break
+  sleep 1
+ done
+ for _ in 1 2 3 4 5 6 7 8 9 10; do
+  "$B/bin/hostapd_cli" -p "$R/ctrl-$iface" status >/dev/null 2>&1 && return 0
+  sleep 1
+ done
+ return 1
+}
+rollback() { cp "$stage/previous.conf" "$old"; restart_radio || true; }
+if [ -n "$channel" ] && [ "$channel" != "$old_channel" ]; then
+ if ! restart_radio; then rollback; fail 'Радиомодуль не перезапустился'; fi
+else
+ if ! "$B/bin/hostapd_cli" -p "$R/ctrl-$iface" reload_config | grep -qx OK; then rollback; fail 'Драйвер отклонил настройки'; fi
+fi
+actual=$("$B/bin/hostapd_cli" -p "$R/ctrl-$iface" status | sed -n 's/^ssid\[0\]=//p')
+if [ "$actual" != "$ssid" ]; then rollback; fail 'Имя сети не изменилось'; fi
+if [ -n "$channel" ]; then actual_channel=$("$B/bin/hostapd_cli" -p "$R/ctrl-$iface" status | sed -n 's/^channel=//p'); [ "$actual_channel" = "$channel" ] || { rollback; fail 'Канал не изменился; драйвер отклонил настройку'; }; fi
+if ! mv /etc/config/wireless.b535-new /etc/config/wireless; then rollback; fail 'Не удалось сохранить настройки'; fi
+sync
+echo 'Настройки применены и сохранены в /etc/config/wireless'

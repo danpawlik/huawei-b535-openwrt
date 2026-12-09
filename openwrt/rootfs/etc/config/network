@@ -1,0 +1,40 @@
+
+config interface 'loopback'
+	option device 'lo'
+	option proto 'static'
+	option ipaddr '127.0.0.1'
+	option netmask '255.0.0.0'
+
+config interface 'lan'
+	option device 'eth0'
+	option proto 'static'
+	option ipaddr '192.168.8.1'
+	option netmask '255.255.255.0'
+
+config interface 'lte'
+	option proto 'b535lte'
+	option auto '0'
+	option metric '50'
+	option delegate '0'
+	list dns '77.88.8.8'
+
+config device 'wwan_lte'
+	option name 'wwan-test0'
+	option ipv6 '0'
+
+config device 'b535_wwan'
+	option name 'wwan-test0'
+	option ipv6 '0'
+
+config interface 'wifi'
+	option device 'br-wifi'
+	option proto 'static'
+	option ipaddr '192.168.9.1'
+	option netmask '255.255.255.0'
+
+config device 'wifi_bridge'
+	option name 'br-wifi'
+	option type 'bridge'
+	option bridge_empty '1'
+
+

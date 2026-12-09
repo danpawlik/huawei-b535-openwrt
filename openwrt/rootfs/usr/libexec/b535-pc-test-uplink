@@ -1,0 +1,27 @@
+#!/bin/sh
+
+# Run the readiness check under procd so a missing lab PC cannot hold up boot.
+[ -f /etc/b535-pc-test-uplink.enabled ] || exit 0
+if ! ip -4 addr show dev eth0 | grep -q 'inet 192\.168\.10\.2/24 '; then
+	ip addr add 192.168.10.2/24 dev eth0 || exit 1
+fi
+
+attempt=1
+while ! ping -c 1 -W 1 192.168.10.1 >/dev/null 2>&1; do
+	if [ "$attempt" -eq 10 ]; then
+		echo 'Lab uplink gateway 192.168.10.1 did not respond' >&2
+		exit 1
+	fi
+	sleep 1
+	attempt=$((attempt + 1))
+done
+
+routes=$(ip -4 route show default) || exit 1
+if [ -z "$routes" ]; then
+	ip route add default via 192.168.10.1 dev eth0 metric 100 || exit 1
+elif ! printf '%s\n' "$routes" | grep -Eq '^default via 192\.168\.10\.1 dev eth0( |$)'; then
+	echo 'Another default route is in use' >&2
+	exit 1
+fi
+printf 'nameserver 192.168.10.1\n' > /tmp/resolv.conf || exit 1
+exec /bin/busybox ntpd -n -p time.cloudflare.com -p time.google.com

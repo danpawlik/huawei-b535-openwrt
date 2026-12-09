@@ -1,0 +1,3 @@
+#!/bin/sh
+# OpenWrt path for the Hi1151 hostapd_cli (LuCI checks /usr/sbin/hostapd_cli).
+exec /usr/lib/b535-radio/bin/hostapd_cli "$@"

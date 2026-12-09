@@ -1,0 +1,139 @@
+#!/bin/sh
+# On-demand single-stream measurement against Yandex Internetometer probes.
+set -eu
+
+latency_count=5
+rounds=3
+upload_blocks=8
+case "$#:${1-}" in
+	0:|1:--cell-check) ;;
+	1:--prepare-cell-check) ;;
+	*) exit 2 ;;
+esac
+
+report_error() {
+	printf '{"error":"%s"}\n' "$1"
+	exit 0
+}
+
+status="$(ubus call network.interface.lte status 2>/dev/null)" || report_error lte_down
+[ "$(jsonfilter -s "$status" -e '@.up')" = true ] &&
+[ "$(jsonfilter -s "$status" -e '@.l3_device')" = wwan0 ] || report_error lte_down
+[ "$(cat /sys/class/net/wwan0/carrier 2>/dev/null)" = 1 ] || report_error no_carrier
+command -v curl >/dev/null 2>&1 || report_error no_curl
+
+umask 077
+work_dir=/var/run/b535-lte-speed
+mkdir "$work_dir" 2>/dev/null || report_error busy
+trap 'rm -rf "$work_dir"' EXIT
+trap 'exit 1' HUP INT TERM
+
+request() {
+	curl -q -4 --interface 'if!wwan0' --noproxy '*' --proto '=https' --globoff \
+		--http1.1 -fsS --connect-timeout 3 "$@"
+}
+
+probe() {
+	jsonfilter -i "$work_dir/probes.json" -e "$1" 2>/dev/null
+}
+
+check_url() {
+	local host
+	host="${1#https://}"
+	host="${host%%/*}"
+	case "$host" in
+		*.cdn.yandex.net) ;;
+		*) return 1 ;;
+	esac
+	case "$host" in *[!a-zA-Z0-9.-]*) return 1 ;; esac
+	case "$1" in https://*/*) return 0 ;; *) return 1 ;; esac
+}
+
+case "${1-}" in
+	--cell-check)
+		[ -n "${B535_CELL_PROBES-}" ] || report_error no_probes
+		printf '%s\n' "$B535_CELL_PROBES" > "$work_dir/probes.json" || report_error io_error
+		;;
+	*)
+		request --max-time 4 --max-filesize 65536 -H 'Referer: https://yandex.ru/internet/' \
+			-o "$work_dir/probes.json" https://yandex.ru/internet/api/v0/get-probes 2>/dev/null ||
+			report_error no_probes
+		;;
+esac
+
+download_url="$(probe '@.download.probes[0].url')"
+upload_url="$(probe '@.upload.probes[0].postUrl')"
+latency_url="$(probe '@.latency.probes[0].url')"
+check_url "$download_url" && check_url "$upload_url" && check_url "$latency_url" ||
+	report_error invalid_probes
+case "$download_url" in */probes/50mb\?*) ;; *) report_error invalid_probes ;; esac
+case "$upload_url" in */upload-http\?type=upload\&*) ;; *) report_error invalid_probes ;; esac
+case "$latency_url" in */ping\?*) ;; *) report_error invalid_probes ;; esac
+if [ "${1-}" = --prepare-cell-check ]; then
+	cat "$work_dir/probes.json"
+	exit 0
+fi
+
+sample=0
+while [ "$sample" -lt "$latency_count" ]; do
+	request --max-time 3 --max-filesize 65536 -o /dev/null \
+		-w '%{http_code} %{time_starttransfer}\n' "$latency_url" >> "$work_dir/latency" 2>/dev/null || true
+	sample=$((sample + 1))
+done
+# Identical payloads, deadlines and number of samples for both entry points.
+dd if=/dev/zero of="$work_dir/upload" bs=65536 count="$upload_blocks" 2>/dev/null || report_error io_error
+round=0
+while [ "$round" -lt "$rounds" ]; do
+	[ "$(cat /sys/class/net/wwan0/carrier 2>/dev/null)" = 1 ] || break
+	rc=0
+	dl=$(request --max-time 8 --max-filesize 1572864 --range 0-1572863 -o /dev/null \
+		-w '%{http_code} %{size_download} %{time_starttransfer} %{time_total}' "$download_url" 2>/dev/null) || rc=$?
+	echo "dl $rc $dl" >> "$work_dir/latency"
+	rc=0
+	ul=$(request --max-time 12 --max-filesize 65536 -o /dev/null \
+		-H 'Content-Type: application/octet-stream' -H 'Expect:' --data-binary "@$work_dir/upload" \
+		-w '%{http_code} %{size_upload} %{time_pretransfer} %{time_total}' "$upload_url" 2>/dev/null) || rc=$?
+	echo "ul $rc $ul" >> "$work_dir/latency"
+	round=$((round + 1))
+	if [ "$round" -lt "$rounds" ]; then sleep 1; fi
+done
+carrier=$(cat /sys/class/net/wwan0/carrier 2>/dev/null) || carrier=0
+LC_ALL=C awk -v payload="$((65536 * upload_blocks))" -v expected="$latency_count" -v rounds="$rounds" -v carrier="$carrier" '
+	# Up to three observations. Two use their midpoint, three use the middle one.
+	function median(a,n,   lo,hi,i,sum) {
+		if (n < 2) return "null"
+		lo = hi = a[1]
+		for (i=1; i<=n; i++) {
+			sum += a[i]
+			if (a[i] < lo) lo = a[i]
+			if (a[i] > hi) hi = a[i]
+		}
+		return sprintf("%.2f", n == 2 ? sum / 2 : sum - lo - hi)
+	}
+	$1 == "dl" || $1 == "ul" {
+		seconds = $6 - $5
+		if ($1 == "dl" && ($2 == 0 || $2 == 28) && $3 == 206 && $4 >= 262144 && seconds > 0)
+			down[++nd] = $4 * 8 / seconds / 1000000
+		if ($1 == "ul") {
+			if ($2 == 0 && $3 ~ /^2[0-9][0-9]$/ && $4 == payload && seconds > 0)
+				up[++nu] = $4 * 8 / seconds / 1000000
+			else reason = $2 == 28 ? "timeout" : $2 == 22 ? "http" : $2 != 0 ? "connection" : "incomplete"
+		}
+		next
+	}
+	$1 ~ /^2[0-9][0-9]$/ && $2 > 0 {
+		seconds = $2 + 0
+		if (!count || seconds < low) low = seconds
+		if (!count || seconds > high) high = seconds
+		total += seconds
+		count++
+	}
+	END {
+		ping = count ? sprintf("%.0f", total * 1000 / count) : "null"
+		spread = count > 1 ? sprintf("%.0f", (high - low) * 1000) : "null"
+		if (carrier != 1) reason = "no_carrier"
+		extra = nu < 2 && reason ? ",\"upload_error\":\"" reason "\"" : ""
+		printf "{\"download_mbps\":%s,\"upload_mbps\":%s,\"download_samples\":%d,\"upload_samples\":%d,\"sample_count\":%d,", median(down,nd), median(up,nu), nd, nu, rounds
+		printf "\"latency_ms\":%s,\"latency_spread_ms\":%s,\"latency_success\":%d,\"latency_requests\":%d%s}\n", ping, spread, count, expected, extra
+	}
+' "$work_dir/latency"

@@ -1,0 +1,19 @@
+'use strict';
+import { popen } from 'fs';
+function run(arg) {
+ let fd = popen('/usr/libexec/b535-kernel-install ' + arg, 'r');
+ if (!fd)
+  return { ok: false, error: 'Установщик ядра недоступен' };
+ let text = fd.read('all');
+ fd.close();
+ try { return json(text); }
+ catch { return { ok: false, error: 'Установщик вернул неразборчивый ответ' }; }
+}
+return { b535kernel: {
+ status: { args: { ubus_rpc_session: '' }, call: () => run('status') },
+ inspect: { args: { ubus_rpc_session: '' }, call: () => run('inspect') },
+ commit: { args: { ubus_rpc_session: '' }, call: () => run('commit') },
+ rollback: { args: { ubus_rpc_session: '' }, call: () => run('rollback') },
+ job: { args: { ubus_rpc_session: '' }, call: () => run('job') },
+ check: { args: { ubus_rpc_session: '' }, call: () => run('check') }
+}};

@@ -1,0 +1,8 @@
+root:x:0:
+daemon:x:1:
+network:x:101:
+ubus:x:81:
+dialout:x:20:
+audio:x:29:
+nobody:x:65534:
+dnsmasq:x:453:dnsmasq

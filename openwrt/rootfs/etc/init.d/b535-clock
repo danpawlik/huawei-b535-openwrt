@@ -1,0 +1,6 @@
+#!/bin/sh /etc/rc.common
+START=05
+start() {
+ /usr/libexec/b535-clock seed >/tmp/b535-clock-seed.log 2>&1 || logger -t b535-clock 'Early clock seed failed; see /tmp/b535-clock-seed.log'
+ return 0
+}

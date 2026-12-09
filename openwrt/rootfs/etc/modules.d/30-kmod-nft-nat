@@ -1,0 +1,10 @@
+nft_nat
+nft_masq
+nft_redir
+nft_chain_nat_ipv4
+nft_chain_nat_ipv6
+nft_masq_ipv4
+nft_masq_ipv6
+nft_redir_ipv4
+nft_redir_ipv6
+nft_nat_inet

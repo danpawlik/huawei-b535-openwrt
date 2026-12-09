@@ -1,0 +1,40 @@
+#!/bin/sh
+set -eu
+[ "$#" -eq 1 ] || exit 2
+case "$1" in
+	0|[1-9]|[1-9][0-9]|[1-9][0-9][0-9]) ;;
+	*) echo 'TTL must be a decimal integer between 0 and 255' >&2; exit 2 ;;
+esac
+[ "$1" -le 255 ] || exit 2
+
+file=/etc/nftables.d/90-b535-lte-ttl.nft
+exec 9>/var/run/fw4.lock
+flock -x 9
+nft list table inet fw4 >/dev/null
+next=$(mktemp "${file}.XXXXXX")
+trap 'rm -f "$next"' EXIT
+{
+	echo "# TTL $1"
+	echo 'chain b535_lte_ttl {'
+	echo '    type filter hook postrouting priority -149; policy accept;'
+	if [ "$1" != 0 ]; then
+		echo "    oifname \"wwan0\" ip ttl set $1"
+	fi
+	echo '}'
+} > "$next"
+chmod 644 "$next"
+
+apply() {
+	nft -f - <<RULES
+add chain inet fw4 b535_lte_ttl { type filter hook postrouting priority -149; policy accept; }
+flush chain inet fw4 b535_lte_ttl
+table inet fw4 {
+	include "$1"
+}
+RULES
+}
+apply "$next"
+if ! mv -f "$next" "$file"; then
+	apply "$file"
+	exit 1
+fi

@@ -1,0 +1,46 @@
+#!/bin/sh /etc/rc.common
+
+START=99
+USE_PROCD=1
+QUIET=""
+
+service_triggers() {
+	procd_add_reload_trigger firewall
+	procd_add_reload_data_trigger firewall
+}
+
+restart() {
+ sysctl -w net.ipv4.ip_forward=1 >/dev/null || return 1
+ # Routed AP traffic must enter netfilter once, after ip_rcv retains TPROXY sockets.
+ [ ! -e /proc/sys/net/bridge/bridge-nf-call-iptables ] || sysctl -w net.bridge.bridge-nf-call-iptables=0 >/dev/null
+ [ ! -e /proc/sys/net/bridge/bridge-nf-call-ip6tables ] || sysctl -w net.bridge.bridge-nf-call-ip6tables=0 >/dev/null
+	fw4 restart
+}
+
+start_service() {
+ sysctl -w net.ipv4.ip_forward=1 >/dev/null || return 1
+ # Routed AP traffic must enter netfilter once, after ip_rcv retains TPROXY sockets.
+ [ ! -e /proc/sys/net/bridge/bridge-nf-call-iptables ] || sysctl -w net.bridge.bridge-nf-call-iptables=0 >/dev/null
+ [ ! -e /proc/sys/net/bridge/bridge-nf-call-ip6tables ] || sysctl -w net.bridge.bridge-nf-call-ip6tables=0 >/dev/null
+	fw4 ${QUIET} start
+}
+
+stop_service() {
+	# fw4 flush in this build deletes only inet fw4. Do not call nft flush ruleset.
+	fw4 flush
+}
+
+reload_service() {
+ sysctl -w net.ipv4.ip_forward=1 >/dev/null || return 1
+ # Routed AP traffic must enter netfilter once, after ip_rcv retains TPROXY sockets.
+ [ ! -e /proc/sys/net/bridge/bridge-nf-call-iptables ] || sysctl -w net.bridge.bridge-nf-call-iptables=0 >/dev/null
+ [ ! -e /proc/sys/net/bridge/bridge-nf-call-ip6tables ] || sysctl -w net.bridge.bridge-nf-call-ip6tables=0 >/dev/null
+	fw4 reload
+}
+
+boot() {
+	# Be silent on boot, firewall might be started by hotplug already,
+	# so don't complain in syslog.
+	QUIET=-q
+	start
+}

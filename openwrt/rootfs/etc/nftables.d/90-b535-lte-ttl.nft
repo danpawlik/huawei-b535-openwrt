@@ -1,0 +1,4 @@
+# TTL 0
+chain b535_lte_ttl {
+    type filter hook postrouting priority -149; policy accept;
+}

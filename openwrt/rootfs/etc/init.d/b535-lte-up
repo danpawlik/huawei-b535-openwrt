@@ -1,0 +1,11 @@
+#!/bin/sh /etc/rc.common
+# Bring up "Мобильная сеть" (network.lte, proto b535lte / b535_wwan) once the modem is registered,
+# and keep it working: see /usr/libexec/b535-lte-watchdog.
+START=99
+USE_PROCD=1
+start_service() {
+	procd_open_instance
+	procd_set_param command /usr/libexec/b535-lte-watchdog
+	procd_set_param respawn
+	procd_close_instance
+}

@@ -1,0 +1,21 @@
+{
+	"luci-b535-radio": {
+		"description": "B535 Hi1151 wireless page",
+		"read": {
+			"ubus": {
+				"file": [ "exec" ],
+				"uci": [ "get", "changes" ]
+			},
+			"file": {
+				"/usr/libexec/b535-radio-status": [ "exec" ]
+			},
+			"uci": [ "wireless" ]
+		},
+		"write": {
+			"ubus": {
+				"uci": [ "add", "apply", "confirm", "delete", "order", "set" ]
+			},
+			"uci": [ "wireless" ]
+		}
+	}
+}

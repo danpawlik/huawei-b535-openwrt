@@ -1,0 +1,15 @@
+config B535_PACKET_V41
+ bool "B535 v41 permanent disabled packet providers"
+ depends on ARM && OF && NET && PROC_FS && KALLSYMS && HIGH_RES_TIMERS
+ depends on B535_RADIO_VERSION=y
+ default n
+ help
+   Real NV/VOS/RNIC and disabled IPF/PSAM. No start, DMA or unload.
+   Requires the reviewed v41 kernel ABI/notes; VOS activation stays closed.
+
+config B535_PACKET_LOCAL_SHARED
+ bool "Own shared DDR, slice and console log locally"
+ depends on B535_PACKET_V41 && !B535_ICC58
+ default n
+ help
+   Select only without Grok ICC58. Otherwise ICC owns all three providers.

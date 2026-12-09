@@ -1,0 +1,391 @@
+:root {
+    --b535-canvas: #eef3fa;
+    --b535-panel: #fff;
+    --b535-subtle: #f5f8fd;
+    --b535-ink: #17263e;
+    --b535-muted: #52637a;
+    --b535-line: #d9e3ef;
+    --b535-accent: #3050c9;
+    --b535-accent-hover: #233aa1;
+    --b535-tint: #eaf0ff;
+    --b535-shadow: 0 12px 34px #1d375809;
+    --b535-glow: #dce8ff;
+}
+
+:root[data-darkmode="true"] {
+    color-scheme: dark;
+    --b535-canvas: #0b1220;
+    --b535-panel: #141e2f;
+    --b535-subtle: #192538;
+    --b535-ink: #edf3ff;
+    --b535-muted: #a5b6cf;
+    --b535-line: #2d3d54;
+    --b535-accent: #a8baff;
+    --b535-accent-hover: #c5d1ff;
+    --b535-tint: #243457;
+    --b535-shadow: 0 12px 34px #0003;
+    --b535-glow: #182b4c;
+}
+
+body.skin-b535 {
+    --background-color-high: var(--b535-panel);
+    --background-color-medium: var(--b535-subtle);
+    --text-color-high: var(--b535-ink);
+    --text-color-medium: var(--b535-muted);
+    --border-color-low: var(--b535-line);
+    --link-color: var(--b535-accent);
+    margin: 0;
+    padding: 0;
+    background: radial-gradient(ellipse at 85% 0%, var(--b535-glow), transparent 44rem), var(--b535-canvas);
+    color: var(--b535-ink);
+    font: 400 14px/1.55 Inter, system-ui, sans-serif;
+}
+
+.skin-b535 > header {
+    align-items: center;
+    gap: 14px;
+    min-height: 64px;
+    margin: 0;
+    padding: 0 max(24px, calc((100% - 1260px) / 2));
+    color: #e9efff;
+    background: linear-gradient(106deg, #101a35, #202d59);
+    box-shadow: 0 5px 22px #17295328;
+}
+
+.skin-b535 > header .brand {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 10px;
+    margin: 0;
+    padding: 0;
+    color: #fff;
+    font-size: 17px;
+    font-weight: 750;
+    letter-spacing: -.025em;
+}
+
+.b535-mark {
+    width: 28px;
+    height: 28px;
+    display: grid;
+    place-items: center;
+    border-radius: 9px;
+    background: linear-gradient(145deg, #9badff, #74e0ee);
+    box-shadow: 0 0 18px #91aeff55;
+}
+
+.b535-mark::after {
+    content: "";
+    width: 11px;
+    height: 11px;
+    border: 2px solid #1c2e62;
+    border-right-width: 4px;
+    border-radius: 4px;
+    transform: rotate(-20deg);
+}
+
+.skin-b535 #topmenu {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.skin-b535 #topmenu > li > a {
+    color: #e1e9ff;
+    font-weight: 600;
+}
+
+.skin-b535 #topmenu > li > a:hover,
+.skin-b535 #topmenu > li > a:focus-visible {
+    color: #fff;
+    background: #ffffff19;
+}
+
+.skin-b535 #topmenu .dropdown-menu {
+    border-radius: 12px;
+    padding: 5px;
+}
+
+.skin-b535 #indicators {
+    margin-left: auto;
+}
+
+.skin-b535 .b535-color {
+    display: grid;
+    flex: 0 0 36px;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    border: 1px solid #ffffff45;
+    border-radius: 11px;
+    background: #ffffff0d;
+    color: #e9efff;
+    box-shadow: none;
+    cursor: pointer;
+}
+
+.skin-b535 .b535-color:hover {
+    background: #ffffff24;
+}
+
+.b535-color span {
+    width: 13px;
+    height: 13px;
+    border: 2px solid currentColor;
+    border-radius: 50%;
+    box-shadow: 0 0 0 3px #e9efff24;
+}
+
+.b535-color[aria-pressed="true"] span {
+    border-top-color: transparent;
+    border-right-color: transparent;
+    box-shadow: none;
+    transform: rotate(-12deg);
+}
+
+.skin-b535 #maincontent {
+    box-sizing: border-box;
+    width: min(calc(100% - 48px), 1260px);
+    padding: 24px 0 32px;
+}
+
+.skin-b535 h2,
+.skin-b535 h3,
+.skin-b535 h4 {
+    color: var(--b535-ink);
+    letter-spacing: -.025em;
+}
+
+.skin-b535 h2 {
+    font-size: clamp(23px, 3vw, 32px);
+    font-weight: 750;
+    line-height: 1.2;
+    margin: 0 0 16px;
+}
+
+.skin-b535 h3 {
+    font-size: 18px;
+    font-weight: 700;
+}
+
+.skin-b535 .cbi-section,
+.skin-b535 .modal {
+    box-sizing: border-box;
+    margin: 0 0 16px;
+    padding: 16px 20px;
+    border: 1px solid var(--b535-line);
+    border-radius: 15px;
+    background: var(--b535-panel);
+    box-shadow: var(--b535-shadow);
+}
+
+.skin-b535 .modal {
+    margin: 4vh auto;
+}
+
+.skin-b535 .cbi-section .cbi-section {
+    padding: 12px;
+    border-radius: 11px;
+    box-shadow: none;
+}
+
+.skin-b535 .table {
+    margin-bottom: 0;
+    color: var(--b535-ink);
+}
+
+.skin-b535 .table .tr:hover {
+    background-color: var(--b535-subtle);
+}
+
+.skin-b535 .td,
+.skin-b535 .th {
+    padding-block: 8px;
+    border-color: var(--b535-line);
+}
+
+.skin-b535 .alert-message,
+.skin-b535 .tabs > li > a {
+    border-radius: 10px;
+}
+
+.skin-b535 .alert-message h4 {
+    color: inherit;
+}
+
+.skin-b535 .tabs {
+    border-color: var(--b535-line);
+}
+
+.skin-b535 .tabs > li.active > a {
+    background: var(--b535-tint);
+    color: var(--b535-accent);
+    font-weight: 650;
+}
+
+.skin-b535 .btn,
+.skin-b535 .cbi-button,
+.skin-b535 input:not([type="checkbox"]):not([type="radio"]),
+.skin-b535 select,
+.skin-b535 textarea {
+    border-radius: 8px;
+}
+
+.skin-b535 .cbi-button-apply,
+.skin-b535 .cbi-button-positive {
+    border-color: #304bc2;
+    background: #344fca;
+    color: #fff;
+    font-weight: 650;
+    text-shadow: none;
+}
+
+.skin-b535 .cbi-button-apply:hover,
+.skin-b535 .cbi-button-positive:hover {
+    background: #263da7;
+}
+
+.skin-b535 :focus-visible {
+    outline: 2px solid var(--b535-accent);
+    outline-offset: 2px;
+}
+
+.skin-b535 > header :focus-visible {
+    outline-color: #a8cbff;
+}
+
+.skin-b535.b535-login {
+    justify-content: center;
+    min-height: 100vh;
+}
+
+.skin-b535.b535-login .modal {
+    width: min(calc(100% - 32px), 480px);
+    padding: clamp(18px, 4vw, 30px);
+}
+
+@media (max-width: 850px) {
+    .skin-b535 > header {
+        flex-wrap: wrap;
+        padding: 10px 14px;
+        gap: 8px 12px;
+        min-height: 0;
+    }
+
+    .skin-b535 #topmenu {
+        order: 4;
+        flex-basis: 100%;
+        margin: 0;
+    }
+
+    .skin-b535 #topmenu > li > a {
+        line-height: 1.3;
+        padding: 8px 9px;
+    }
+
+    .skin-b535 #maincontent {
+        width: calc(100% - 24px);
+        padding-top: 14px;
+    }
+
+    .skin-b535 .cbi-section {
+        padding: 12px;
+    }
+}
+
+/* ---- Overview (Статус → Обзор): compact two-column layout ----------------
+ * Include order is fixed by file names: 1 system, 2 memory, 3 storage,
+ * 4 ports, 5 network, 6 dhcp, 7 dsl (hidden), 8 wireless. Reading order is
+ * kept: system | memory+storage, ports | dhcp, then network and wireless
+ * full width (their cards already sit side by side). */
+body[data-page="admin-status-overview"] #view {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-flow: row dense;
+    gap: 12px;
+    align-items: start;
+}
+
+body[data-page="admin-status-overview"] #view > .cbi-section {
+    margin: 0;
+    padding: 10px 14px;
+    border-radius: 12px;
+}
+
+body[data-page="admin-status-overview"] #view > .cbi-section:nth-child(1) { grid-row: span 2; }
+body[data-page="admin-status-overview"] #view > .cbi-section:nth-child(5),
+body[data-page="admin-status-overview"] #view > .cbi-section:nth-child(7),
+body[data-page="admin-status-overview"] #view > .cbi-section:nth-child(n+8) { grid-column: 1 / -1; }
+
+body[data-page="admin-status-overview"] #view .cbi-title {
+    margin: 0 0 4px;
+    padding: 0;
+    min-height: 0;
+    align-items: center;
+}
+
+body[data-page="admin-status-overview"] #view .cbi-title h3 {
+    margin: 0;
+    padding: 0;
+    font-size: 15px;
+    line-height: 1.6;
+}
+
+body[data-page="admin-status-overview"] #view .cbi-title .btn,
+body[data-page="admin-status-overview"] #view .cbi-title .cbi-button {
+    padding: 1px 8px;
+    min-height: 0;
+    line-height: 1.6;
+    font-size: 10px;
+}
+
+body[data-page="admin-status-overview"] #view h3 {
+    font-size: 15px;
+    margin: 6px 0 4px;
+}
+
+body[data-page="admin-status-overview"] #view .td,
+body[data-page="admin-status-overview"] #view .th {
+    padding-block: 3px;
+    font-size: 13px;
+    line-height: 1.45;
+}
+
+body[data-page="admin-status-overview"] #view .cbi-progressbar {
+    margin-block: 2px;
+}
+
+body[data-page="admin-status-overview"] #view .network-status-table .ifacebox,
+body[data-page="admin-status-overview"] #view .ifacebox {
+    margin: 3px;
+}
+
+body[data-page="admin-status-overview"] .alert-message {
+    padding: 8px 14px;
+    margin-bottom: 10px;
+}
+
+body[data-page="admin-status-overview"] .alert-message p {
+    margin: 2px 0;
+}
+
+body[data-page="admin-status-overview"] #maincontent > h2 {
+    font-size: 24px;
+    margin-bottom: 10px;
+}
+
+body[data-page="admin-status-overview"] #view .ifacebox-body {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-size: 12px;
+    line-height: 1.3;
+}
+
+@media (max-width: 900px) {
+    body[data-page="admin-status-overview"] #view {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    body[data-page="admin-status-overview"] #view > .cbi-section:nth-child(1) { grid-row: auto; }
+}

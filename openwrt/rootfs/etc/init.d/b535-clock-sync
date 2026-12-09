@@ -1,0 +1,5 @@
+#!/bin/sh /etc/rc.common
+START=99
+start() {
+ /usr/libexec/b535-clock wait-sync >/tmp/b535-clock-sync.log 2>&1 </dev/null &
+}

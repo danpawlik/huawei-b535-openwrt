@@ -1,0 +1,5 @@
+B535-APK-INDEX-CONFIG-v1
+578ab8ca1fd622daa3920da11d59cba41a7af620e0dfbf976dcbdb6cdce08f47  /etc/apk/arch
+95e2e8deea49c3f2b70863e8bf80f2478c27e3a3528bb31dae9be041442718d5  /etc/apk/repositories.d/customfeeds.list
+f3766137f2b95be7efcbcb830fbffd727794f5920e425518e3377ae7b732eb62  /etc/apk/repositories.d/distfeeds.list
+27d61d827d64ccf2f46dce5f52aec6279404d4a00686dafb22f52f3b4ee675f8  /etc/apk/keys/openwrt-25.12.pem

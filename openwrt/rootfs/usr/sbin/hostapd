@@ -1,0 +1,8 @@
+#!/bin/sh
+# LuCI probes hostapd features with -v<feature>. The Hi1151 hostapd
+# (/usr/lib/b535-radio/bin/hostapd) supports WPA2-PSK and 802.11ac only.
+case "${1:-}" in
+-v11ac) exit 0;;
+-v11ax|-v11be|-v11r|-vacs|-veap|-vmesh|-vocv|-vowe|-vsae|-vsuiteb192|-vwep|-vwps) exit 1;;
+esac
+exec /usr/lib/b535-radio/bin/hostapd "$@"

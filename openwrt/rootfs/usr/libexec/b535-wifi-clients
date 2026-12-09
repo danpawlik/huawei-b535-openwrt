@@ -1,0 +1,30 @@
+#!/bin/sh
+# hostapd_cli all_sta -> JSON array. No stations is [].
+# Never invents clients. Mesh peers are not reported: this binary path is AP all_sta only.
+set -eu
+iface=${1:?iface}
+ctrl=${2:-/tmp/b535-netifd}
+cli=${B535_HOSTAPD_CLI:-/usr/lib/b535-radio/bin/hostapd_cli}
+if ! out=$("$cli" -p "$ctrl/ctrl-$iface" all_sta 2>/dev/null); then
+	printf '%s\n' '[]'
+	exit 0
+fi
+printf '%s\n' "$out" | awk '
+function esc(s) {
+	gsub(/\\/,"\\\\",s)
+	gsub(/"/,"\\\"",s)
+	return s
+}
+function flush() {
+	if (mac == "") return
+	if (n++) printf ","
+	printf "{\"mac\":\"%s\",\"signal\":%s,\"rx_bytes\":%s,\"tx_bytes\":%s}", esc(mac), sig+0, rx+0, tx+0
+	mac=""; sig=""; rx=0; tx=0
+}
+BEGIN { printf "[" }
+/^[0-9a-fA-F][0-9a-fA-F]:/ { flush(); mac=$0; sig=""; rx=0; tx=0; next }
+$1 ~ /^signal=/ { split($0,a,"="); sig=a[2]; next }
+$1 ~ /^rx_bytes=/ { split($0,a,"="); rx=a[2]; next }
+$1 ~ /^tx_bytes=/ { split($0,a,"="); tx=a[2]; next }
+END { flush(); printf "]\n" }
+'

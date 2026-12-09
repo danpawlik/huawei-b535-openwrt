@@ -1,0 +1,71 @@
+{
+	"luci-b535-mobile": {
+		"description": "B535 mobile network status and modemctl controls",
+		"read": {
+			"ubus": {
+				"file": [
+					"exec",
+					"read"
+				],
+				"uci": [
+					"get"
+				]
+			},
+			"uci": [
+				"network"
+			],
+			"file": {
+				"/usr/libexec/b535-modem-status": [
+					"exec"
+				],
+				"/usr/libexec/b535-watchdog-status": [
+					"exec"
+				],
+				"/etc/nftables.d/90-b535-lte-ttl.nft": [
+					"read"
+				],
+				"/sys/module/ltev41ro/parameters/radio": [
+					"read"
+				],
+				"/proc/sys/net/ipv4/ip_default_ttl": [
+					"read"
+				]
+			}
+		},
+		"write": {
+			"ubus": {
+				"file": [
+					"exec"
+				],
+				"uci": [
+					"set",
+					"add",
+					"delete",
+					"rename",
+					"order",
+					"changes",
+					"apply",
+					"rollback",
+					"revert"
+				]
+			},
+			"uci": [
+				"network"
+			],
+			"file": {
+				"/usr/libexec/b535-modem-ctl": [
+					"exec"
+				],
+				"/usr/libexec/b535-watchdog-ctl": [
+					"exec"
+				],
+				"/usr/libexec/b535-lte-ttl": [
+					"exec"
+				],
+				"/usr/libexec/b535-lte-speed": [
+					"exec"
+				]
+			}
+		}
+	}
+}

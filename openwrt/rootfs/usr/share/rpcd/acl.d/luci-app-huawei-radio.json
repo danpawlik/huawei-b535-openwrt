@@ -1,0 +1,1 @@
+{"luci-app-huawei-radio":{"description":"Huawei LTE userspace controls","read":{"ubus":{"huawei":["status","apn_status"]}},"write":{"ubus":{"huawei":["set_lte","auto_apn"]}}}}

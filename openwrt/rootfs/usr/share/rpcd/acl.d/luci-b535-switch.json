@@ -1,0 +1,10 @@
+{
+	"luci-b535-switch": {
+		"description": "Read B535 switch port status",
+		"read": {
+			"file": {
+				"/proc/b535_switch": [ "read" ]
+			}
+		}
+	}
+}

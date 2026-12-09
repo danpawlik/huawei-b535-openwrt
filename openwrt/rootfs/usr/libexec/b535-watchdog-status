@@ -1,0 +1,3 @@
+#!/bin/sh
+# read-only view of the LTE watchdog settings/state for LuCI (ACL read)
+exec /usr/libexec/b535-watchdog-ctl get

@@ -1,0 +1,37 @@
+#!/bin/sh
+# b535-watchdog-ctl — LuCI backend for the LTE watchdog settings (/etc/config/b535_watchdog).
+#   get                                   -> key=value lines (settings + live state)
+#   set <enabled> <search_min> <reboot_min> <max_reboots>
+#   reset                                 -> zero the auto-reboot counter
+# The watchdog re-reads the settings every 20 s; no restart needed.
+C=b535_watchdog
+ok() { case "$1" in ''|*[!0-9]*|?????*) return 1 ;; esac; [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]; }
+dec() { _n=${1#"${1%%[!0]*}"}; echo "${_n:-0}"; }
+case "$1" in
+get)
+	echo "enabled=$(uci -q get $C.lte.enabled || echo 1)"
+	echo "search_min=$(uci -q get $C.lte.search_min || echo 4)"
+	echo "reboot_min=$(uci -q get $C.lte.reboot_min || echo 12)"
+	echo "max_reboots=$(uci -q get $C.lte.max_reboots || echo 2)"
+	echo "autoreboots=$(cat /etc/b535-modem/autoreboots 2>/dev/null || echo 0)"
+	set -- $(cat /tmp/b535-modem/wd-state 2>/dev/null)
+	echo "state=${1:-unknown}"; echo "nosvc_sec=${2:-0}"; echo "toggles=${3:-0}"
+	[ -f /tmp/b535-modem/was-registered ] && echo "was_registered=1" || echo "was_registered=0"
+	;;
+set)
+	set -- "$1" "$(dec "$2")" "$(dec "$3")" "$(dec "$4")" "$(dec "$5")"
+	ok "$2" 0 1 && ok "$3" 0 60 && ok "$4" 0 240 && ok "$5" 1 10 || { echo "bad values" >&2; exit 2; }
+	[ "$2" = 0 ] || [ "$4" = 0 ] || [ "$3" -gt 0 ] || { echo "set a search interval before enabling reboot" >&2; exit 2; }
+	[ "$4" = 0 ] || [ "$3" = 0 ] || [ "$4" -gt "$3" ] || { echo "reboot must be later than search" >&2; exit 2; }
+	[ -f /etc/config/$C ] || : > /etc/config/$C
+	uci -q get $C.lte >/dev/null || uci set $C.lte=watchdog
+	uci set $C.lte.enabled="$2"; uci set $C.lte.search_min="$3"
+	uci set $C.lte.reboot_min="$4"; uci set $C.lte.max_reboots="$5"
+	uci commit $C && logger -t b535-lte-up "watchdog settings: enabled=$2 search=${3}m reboot=${4}m max=$5"
+	;;
+reset)
+	mkdir -p /etc/b535-modem && echo 0 > /etc/b535-modem/autoreboots.tmp &&
+		mv -f /etc/b535-modem/autoreboots.tmp /etc/b535-modem/autoreboots && sync || exit 1
+	;;
+*) echo "usage: $0 get|set <en> <search_min> <reboot_min> <max_reboots>|reset" >&2; exit 1 ;;
+esac

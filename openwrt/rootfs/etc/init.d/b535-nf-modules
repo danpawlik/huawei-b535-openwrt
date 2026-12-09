@@ -1,0 +1,13 @@
+#!/bin/sh /etc/rc.common
+# Load nftables/NAT modules for fw4 (no kmod on this image). Before firewall (19).
+START=18
+MODS="nfnetlink nf_tables nf_tables_ipv4 nf_tables_ipv6 nf_tables_inet nf_defrag_ipv4 nf_defrag_ipv6 nf_conntrack_ipv4 nf_conntrack_ipv6 nf_nat nf_nat_ipv4 nf_nat_ipv6 nf_nat_masquerade_ipv4 nf_nat_masquerade_ipv6 nf_nat_redirect nf_reject_ipv4 nf_reject_ipv6 nft_counter nft_ct nft_meta nft_rt nft_exthdr nft_limit nft_log nft_hash nft_numgen nft_objref nft_quota nft_set_bitmap nft_set_hash nft_set_rbtree nft_nat nft_chain_nat_ipv4 nft_chain_nat_ipv6 nft_masq nft_masq_ipv4 nft_masq_ipv6 nft_redir nft_redir_ipv4 nft_redir_ipv6 nft_reject nft_reject_ipv4 nft_reject_ipv6 nft_reject_inet nft_chain_route_ipv4 nft_chain_route_ipv6 nft_chain_route_inet nft_nat_inet"
+start() {
+ D=/lib/modules/4.14.280+
+ for m in $MODS; do
+  n=$(echo $m | tr - _)
+  [ -d /sys/module/$n ] && continue
+  [ -f $D/$m.ko ] || continue
+  /usr/lib/b535-radio/bin/load-module $D/$m.ko "" 2>/dev/null || logger -t b535-nf "load $m failed"
+ done
+}

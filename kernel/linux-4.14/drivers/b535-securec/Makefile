@@ -1,0 +1,10 @@
+obj-$(CONFIG_B535_RADIO_SECUREC) += b535-securec.o
+b535-securec-y := memcpy_s.o memset_s.o strcpy_s.o exports.o
+obj-$(CONFIG_B535_RADIO_RESERVE_ALLOCATOR) += reserve.o
+b535-securec-y += snprintf_s.o vsnprintf_s.o securecutil.o output.o sprintf-candidate.o
+obj-$(CONFIG_B535_RADIO_KMSG) += mlog-kmsg.o
+obj-$(CONFIG_B535_RADIO_ARP_CHECK) += wlan-arp.o
+obj-$(CONFIG_B535_RADIO_AT_READ) += b535-at-read.o
+obj-$(CONFIG_B535_RADIO_ATP) += b535-atp.o
+obj-$(CONFIG_B535_RADIO_VENDOR_FEATURES_OFF) += b535-optional.o
+obj-$(CONFIG_B535_RADIO_SPE_OFF) += b535-spe-off.o

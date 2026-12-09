@@ -1,0 +1,28 @@
+#!/bin/sh
+# b535-kernel-identify <zImage>
+# Prints "release=<uname -r> build=<N> notes=<sha256>" for an ARM gzip zImage, where notes is
+# the sha256 that /sys/kernel/notes (the 36-byte GNU build-id note) will have once it boots.
+# Used to pin a kernel in /etc/b535-kernel-notes.allow before the first boot.
+set -eu
+z=${1:?usage: b535-kernel-identify <zImage>}
+t=$(mktemp -d /tmp/b535-kid.XXXXXX)
+trap 'rm -rf "$t"' EXIT
+off=$(ucode -e 'print(index(require("fs").readfile(ARGV[0]), "\x1f\x8b\x08\x00"));' "$z")
+[ "${off:--1}" -ge 0 ] 2>/dev/null || { echo 'no gzip payload' >&2; exit 1; }
+# busybox gunzip stops at the end of the first stream (rc 0); truncation/CRC errors give rc 1
+tail -c +$((off + 1)) "$z" | gunzip > "$t/img" 2>/dev/null || { echo 'payload is truncated or corrupt' >&2; exit 1; }
+[ "$(wc -c < "$t/img")" -ge 2000000 ] || { echo 'payload does not unpack' >&2; exit 1; }
+ucode -e '
+let fs = require("fs");
+let s = fs.readfile(ARGV[0]);
+let p = "\x04\x00\x00\x00\x14\x00\x00\x00\x03\x00\x00\x00GNU\x00";
+let i = index(s, p);
+if (i < 0 || rindex(s, p) != i) { warn("build-id note missing or not unique\n"); exit(1); }
+fs.writefile(ARGV[1], substr(s, i, 36));
+let v = index(s, "Linux version ");
+let m = v < 0 ? null : match(substr(s, v, 300), /^Linux version ([^ ]+) .*#([0-9]+) /);
+if (!m) { warn("no version banner\n"); exit(1); }
+print("release=", m[1], " build=", m[2], "\n");
+' "$t/img" "$t/notes" > "$t/ver"
+[ "$(wc -c < "$t/notes")" = 36 ] || exit 1
+printf '%s notes=%s\n' "$(cat "$t/ver")" "$(sha256sum "$t/notes" | awk '{print $1}')"

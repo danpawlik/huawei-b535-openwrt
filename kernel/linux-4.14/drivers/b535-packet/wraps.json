@@ -1,0 +1,1 @@
+["RNIC_ProcMsg", "ADS_UL_ProcMsg", "ADS_DL_ProcMsg", "ADS_UL_ProcEvent", "ADS_DL_ProcEvent", "ADS_UL_RcvTiSendExpired", "ADS_DL_RcvTiAdqEmptyExpired", "ADS_DL_IpfIntCB", "ADS_DL_IpfAdqEmptyCB"]

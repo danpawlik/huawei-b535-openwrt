@@ -1,0 +1,21 @@
+{
+	"model": {
+		"id": "huawei,b535-232a",
+		"name": "Huawei B535-232a"
+	},
+	"network": {
+		"lan": {
+			"device": "eth0",
+			"protocol": "static"
+		}
+	},
+	"b535_switch": {
+		"device": "eth0",
+		"ports": [
+			{ "name": "lan1", "phy": 0 },
+			{ "name": "lan2", "phy": 1 },
+			{ "name": "lan3", "phy": 2 },
+			{ "name": "wan", "phy": 3 }
+		]
+	}
+}

@@ -1,0 +1,16 @@
+#!/bin/sh
+# b535-modem-job <b535-modem args...>
+# Worker for long modem operations started from LuCI by b535-modem-ctl through
+# start-stop-daemon -b (rpcd waits for any child started with "&" or setsid and kills
+# file.exec after 30 s). Holds $J.lock (flock) while running; publishes the result
+# atomically: $J.out (stdout+stderr), then $J.rc.
+J=/tmp/b535-modem/job
+BIN=${B535_MODEM_BIN:-/usr/bin/b535-modem}
+mkdir -p /tmp/b535-modem
+exec 7>>$J.lock
+flock -n 7 || { rm -f $J.queued; exit 1; }
+rm -f $J.rc $J.out $J.queued
+"$BIN" "$@" > $J.out.tmp 2>&1
+rc=$?
+mv -f $J.out.tmp $J.out || rc=99
+echo $rc > $J.rc.tmp && mv -f $J.rc.tmp $J.rc

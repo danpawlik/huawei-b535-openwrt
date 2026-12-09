@@ -1,0 +1,8 @@
+#!/bin/sh /etc/rc.common
+# Read-only RTL8367D port status for LuCI «Port status» (/proc/b535_switch).
+START=21
+start() {
+	[ -e /proc/b535_switch ] && return 0
+	/usr/lib/b535-radio/bin/load-module /lib/modules/$(uname -r)/b535_switch.ko "" ||
+		logger -t b535-switch "b535_switch.ko not loaded"
+}

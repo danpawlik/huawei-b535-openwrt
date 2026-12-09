@@ -1,0 +1,203 @@
+#!/bin/sh
+# Target-only; review offline. No unload, handoff, or boot policy operations.
+set -eu
+umask 077
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+B=/usr/lib/b535-radio
+R=/tmp/b535-radio
+M=/mnt/b535-native-system
+NOTES=04e610132880821af4a800f2a02dff7f463ab94fdfb64c6b3c8bc6667ec805f8
+HAL=55edac02464b811ffee347b9eff4fccc086a575168893310e2875c495856860b
+fail() { echo "b535-radio: $*" >&2; exit 1; }
+hash_is() { [ "$(sha256sum "$1" | awk '{print $1}')" = "$2" ] || fail "hash: $1"; }
+[ "$(id -u)" = 0 ] || fail 'root required'
+BUILTIN_VERSION=0
+actual_notes=$(sha256sum /sys/kernel/notes | awk '{print $1}')
+case "$actual_notes" in
+ "$NOTES") ;;
+ 1b367ccbf85427959e2c8f391b55eb8284f62b2445e66e7284598410f4c2fc73|\
+ c8948689a1f5b8125ce68c69f5c84c7e260f2f16627d93bcfe88b1e45e31c34b|\
+ 18b692d018760567430cd159ad1aa2195908f0c53ee67144555a14227d27b0a8|\
+ c00340db8b1e6cdec3cd7d88babc8b59909b1fbf61de228013fb1d68d633d3c8|\
+ 363542a7623dc880a5bf66d63ba9e3ec784a71ef04cb5dc5e13e448d87818004|\
+ cd08f6c390b9bfcfe5a68939712367a95c108e8fd59a6b382e056f5eb4fe8a82|\
+ 925d5fb4c731282b867077c36933e8032d0a1a013f9b2a3ca448d6228ebd6ec9|\
+ a71e1c591a6536856a28490aad100e4d43defe70eb9549e02b8f2919ae1e5105|\
+ ea09f873a2d24b2a91b1ffc30b37658948bc99f484b9b50d76119bfb893086fa|\
+ 04591b7cc108e67b3fe3c6ae735e8dcf27242a16101ecfd892b26d3498b07b91|\
+ f30d9c2f8921c291ff3a2effe551da9d0a71efb9c6d9fbfbbcf1e247e6982bf0|\
+ aba5b7871e7ef497a14e41e829acfb0a9c25f807d307d4a6bdb1a9fd5a7979eb|\
+ 54950c82409371af5e337367ae5bdc6e4c9c19ac2f6c126a67249d398320b99a|\
+ 4635b6cefef5f919577a058251e91930ee894721cb6575139c5c884a209ed710|\
+ 02c11d55140433b39a03a2e5d251798886a15fff84490ca75bdda03f1c87f296|\
+ 6c431212ae621ee653599d668de7762ab66a9bbe842232de91bfb17b5b759c1c|\
+ 3127aefb0fa94d22a9b04b0b125269af4b5cdce82e0eab3cd2b2f54c07075de7|\
+ 91566024f882a3f46b4978de03cd22dbfd592038a2fbbf53623ff1f459f9cf8f|\
+ 87d7d9577a171f1c5f6e789d69370316620dc912f2ef6c0569fdda19987771cf|\
+ 9c04dacc4b1735fc9165ed413a328e929d08bdc559b6d5e7b4bfbb8ba9b0b0f2)
+  NOTES=$actual_notes
+  BUILTIN_VERSION=1
+  [ -d /sys/module/b535_version ] && [ ! -e /sys/module/b535_version/initstate ] || fail 'builtin version provider required'
+  [ "$(cat /sys/module/b535_version/parameters/ready)" = Y ] || fail 'version snapshot not ready'
+  ;;
+ *)
+  # kernels pinned by the LuCI kernel installer (b535-kernel-install)
+  grep -Fxq "$actual_notes" /etc/b535-kernel-notes.allow 2>/dev/null || fail 'unsupported kernel notes'
+  NOTES=$actual_notes
+  BUILTIN_VERSION=1
+  [ -d /sys/module/b535_version ] && [ ! -e /sys/module/b535_version/initstate ] || fail 'builtin version provider required'
+  [ "$(cat /sys/module/b535_version/parameters/ready)" = Y ] || fail 'version snapshot not ready'
+  ;;
+esac
+boot=$(cat /proc/sys/kernel/random/boot_id)
+[ -n "$boot" ] || fail 'no boot id'
+mkdir -p "$R"
+mkdir "$R/prepare.lock" 2>/dev/null || fail 'prepare locked; review before removing lock'
+trap 'rmdir "$R/prepare.lock"' EXIT
+# Strict relative regular-file manifests; no traversal, options, symlinks or duplicates.
+manifest() {
+ base=$1; list=$2
+ [ -s "$list" ] || fail "required manifest missing: $list"
+ awk 'NF != 2 || length($1)!=64 || $1 ~ /[^0-9a-f]/ || $2 !~ /^[A-Za-z0-9_.\/-]+$/ || $2 ~ /^\// || $2 ~ /(^|\/)\.\.?($|\/)/ || seen[$2]++ {bad=1} END {exit bad}' "$list" || fail "invalid manifest: $list"
+ while read -r sum file; do
+  [ -f "$base/$file" ] && [ ! -L "$base/$file" ] || fail "not regular: $file"
+  [ "$(readlink -f "$base/$file")" = "$base/$file" ] || fail "indirect path: $file"
+  hash_is "$base/$file" "$sum"
+ done < "$list"
+}
+covered() { awk -v f="$2" '$2==f {found=1} END {exit !found}' "$1" || fail "manifest omits $2"; }
+manifest "$B" "$B/SHA256SUMS"
+for f in prepare-radio bin/wireless-config bin/load-module bin/read-cmu-config bin/hostapd bin/hostapd_cli bin/iw bin/dnsmasq modules/b535-pmic-xo.ko modules/b535-version.ko modules/hal-warm.ko B535-232a.ini config/hostapd-wlan0.conf config/hostapd-wlan5.conf config/dnsmasq.conf native-files.sha256; do
+ covered "$B/SHA256SUMS" "$f"
+done
+hash_is "$B/modules/hal-warm.ko" "$HAL"
+# Unique label mandatory; do not guess mtd38 if layout has changed.
+set -- $(awk '$4=="\"system\"" {gsub(/^mtd|:$/, "", $1); print $1}' /proc/mtd)
+[ "$#" = 1 ] || fail 'system MTD label not unique'
+n=$1
+case "$n" in ''|*[!0-9]*) fail 'invalid MTD index';; esac
+dev=/dev/mtdblock$n
+# A node may only be created on RAM-backed /dev.
+if [ ! -e "$dev" ]; then
+ awk '$2=="/dev" && ($3=="tmpfs" || $3=="devtmpfs") {ok=1} END {exit !ok}' /proc/mounts || fail '/dev not RAM backed'
+ mknod "$dev" b 31 "$n"
+fi
+[ -b "$dev" ] || fail 'MTD node not block device'
+# Refuse any writable mount of this source, including an existing alternate mount.
+awk -v d="$dev" '$1==d && $4 !~ /(^|,)ro(,|$)/ {bad=1} END {exit bad}' /proc/mounts || fail 'system already writable'
+mkdir -p "$M"
+if ! awk -v m="$M" '$2==m {found=1} END {exit !found}' /proc/mounts; then
+ mount -t jffs2 -o ro "$dev" "$M" || fail 'read-only system mount'
+fi
+awk -v m="$M" -v d="$dev" '$1==d && $2==m && $3=="jffs2" && $4 ~ /(^|,)ro(,|$)/ {ok=1} END {exit !ok}' /proc/mounts || fail 'unexpected system mount'
+N=$M/bin/wifi_hisi
+manifest "$N" "$B/native-files.sha256"
+for mod in oal oam plat frw sdt hal dmac hmac wal alg kernelutils roam_ext_api; do
+ covered "$B/native-files.sha256" "$mod.ko"
+done
+hash_is "$N/hal.ko" 7773d0128dcd06ff15cb544ef2a021e93e97319e3078444df24f7fb5b19d57a7
+mods='b535_pmic_xo b535_version oal oam plat frw sdt hal dmac hmac wal alg kernelutils roam_ext_api'
+if [ "$BUILTIN_VERSION" = 1 ]; then
+ mods='b535_pmic_xo oal oam plat frw sdt hal dmac hmac wal alg kernelutils roam_ext_api'
+fi
+ready="b535-radio-v1 boot=$boot notes=$NOTES hal=$HAL"
+owned=0
+if [ -f "$R/ready" ]; then
+ [ "$(cat "$R/ready")" = "$ready" ] || fail 'invalid/stale ownership marker'
+ owned=1
+fi
+if [ "$owned" = 1 ]; then
+ for mod in $mods; do [ -d "/sys/module/$mod" ] || fail "owned module missing: $mod"; done
+else
+ [ ! -e "$R/attempted" ] || fail 'previous attempt: review and reboot, never blind retry'
+ for mod in $mods; do [ ! -d "/sys/module/$mod" ] || fail "unowned partial radio: $mod"; done
+ for net in wlan0 wlan5 Hisilicon0 Hisilicon1 br-wifi; do [ ! -e "/sys/class/net/$net" ] || fail "unowned netdev: $net"; done
+fi
+netifd_extra_owned() {
+ local net=/sys/class/net/wlan5extra
+ local receipt=/tmp/b535-netifd/wlan5extra.created
+ local ifindex
+ [ "$owned" = 1 ] && [ -f /etc/b535-radio/netifd-enabled ] || return 1
+ [ -f "$receipt" ] && [ ! -L "$receipt" ] || return 1
+ ifindex=$(cat "$net/ifindex") || return 1
+ case "$ifindex" in ''|0|*[!0-9]*) return 1;; esac
+ [ "$ifindex" = "$(cat "$receipt")" ] || return 1
+ [ "$(basename "$(readlink -f "$net/phy80211")")" = phy0 ] || return 1
+ [ -L "$net/master" ] &&
+  [ "$(readlink -f "$net/master")" = "$(readlink -f /sys/class/net/br-wifi)" ]
+}
+
+# Refuse foreign bridge members before any bridge operation, even on adoption.
+if [ -d /sys/class/net/br-wifi ]; then
+ [ -d /sys/class/net/br-wifi/bridge ] || fail 'br-wifi not a bridge'
+ for port in /sys/class/net/br-wifi/brif/*; do
+  [ -e "$port" ] || continue
+  case "${port##*/}" in
+   wlan0|wlan5) ;;
+   wlan5extra) netifd_extra_owned || fail 'foreign bridge member';;
+   *) fail 'foreign bridge member';;
+  esac
+ done
+fi
+load() {
+ file=$1; name=$2; params=${3:-}
+ "$B/bin/load-module" "$file" "$params" || fail "real finit_module failure: $name"
+ [ -d "/sys/module/$name" ] || fail "module absent after load: $name"
+ printf '%s %s %s %s\n' "$boot" "$name" "$(sha256sum "$file" | awk '{print $1}')" "$params" >> "$R/load-receipts"
+}
+if [ "$owned" = 0 ]; then
+ printf '%s\n' "$boot" > "$R/attempted"
+ load "$B/modules/b535-pmic-xo.ko" b535_pmic_xo
+ if [ "$BUILTIN_VERSION" = 0 ]; then
+  load "$B/modules/b535-version.ko" b535_version
+ fi
+ for mod in oal oam plat frw sdt; do
+  args=''; [ "$mod" != plat ] || args="g_ini_file_name=$B/B535-232a.ini"
+  load "$N/$mod.ko" "$mod" "$args"
+ done
+ # Read actual registers; require every register once on each port, exactly 16 rows.
+ "$B/bin/read-cmu-config" > "$R/cmu-before-hal.txt" || fail 'CMU reader failed'
+ awk '
+ BEGIN {v["4300"]="00000004";v["4330"]="00000006";v["4130"]="00003fff";v["4310"]="00000030";v["4314"]="00000000";v["4318"]="00000000";v["431c"]="00000281";v["433c"]="0000019b"}
+ {if(NF!=3 || $1 !~ /^port=[01]$/ || $2 !~ /^reg=[0-9a-f]+$/ || $3 !~ /^actual=[0-9a-f]+$/) {bad=1;next}
+ p=substr($1,6);r=substr($2,5);a=substr($3,8);
+ if(!(r in v) || a!=v[r] || seen[p,r]++) bad=1; n++}
+ END {if(n!=16) bad=1;for(r in v) if(seen[0,r]!=1 || seen[1,r]!=1) bad=1;exit bad}' "$R/cmu-before-hal.txt" || fail 'full real warm bank mismatch; not a cold boot fix'
+ load "$B/modules/hal-warm.ko" hal 'g_l_rf_channel_num=2 g_l_rf_single_tran=0 g_l_rf_fem_switch=4'
+ for mod in dmac hmac wal alg kernelutils roam_ext_api; do load "$N/$mod.ko" "$mod"; done
+ echo 'Hisilicon0 create wlan0 ap packet_engine 0' > /sys/hisys/hipriv
+ echo 'Hisilicon1 create wlan5 ap packet_engine 0' > /sys/hisys/hipriv
+fi
+for net in wlan0 wlan5; do [ -d "/sys/class/net/$net" ] || fail "AP netdev missing: $net"; done
+[ "$(basename "$(readlink -f /sys/class/net/wlan0/phy80211)")" = phy1 ] || fail 'wlan0 phy mismatch'
+[ "$(basename "$(readlink -f /sys/class/net/wlan5/phy80211)")" = phy0 ] || fail 'wlan5 phy mismatch'
+for net in wlan0 wlan5; do
+ if [ -L "/sys/class/net/$net/master" ]; then
+  [ "$(basename "$(readlink -f "/sys/class/net/$net/master")")" = br-wifi ] || fail 'AP belongs to foreign bridge'
+ fi
+done
+[ -d /sys/class/net/br-wifi ] || ip link add name br-wifi type bridge
+for net in wlan0 wlan5; do ip link set dev "$net" master br-wifi; done
+# No flush: reject foreign addressing instead of replacing it.
+ip -4 -o addr show dev br-wifi > "$R/bridge-addresses" || fail 'cannot inspect bridge IPv4'
+awk '$4!="192.168.9.1/24" {bad=1} END {exit bad}' "$R/bridge-addresses" || fail 'foreign bridge IPv4'
+ip addr replace 192.168.9.1/24 dev br-wifi
+ip link set dev br-wifi up
+for f in hostapd-wlan0.conf hostapd-wlan5.conf dnsmasq.conf; do
+ source="$B/config/$f"
+ case "$f" in hostapd-*)
+  if [ -f "/etc/b535-radio/$f" ] && [ ! -L "/etc/b535-radio/$f" ]; then source="/etc/b535-radio/$f"; fi;;
+ esac
+ case "$f" in
+  hostapd-*)
+   if [ -f /etc/config/wireless ] && [ ! -f /etc/b535-radio/netifd-enabled ]; then
+    iface=${f#hostapd-}; iface=${iface%.conf}
+    "$B/bin/wireless-config" "$iface" /etc/config "$R/$f" || fail 'invalid wireless UCI configuration'
+   else cp "$source" "$R/$f"; fi;;
+  *) cp "$source" "$R/$f";;
+ esac
+done
+"$B/bin/dnsmasq" --test --conf-file="$R/dnsmasq.conf" || fail 'dnsmasq config'
+printf '%s\n' "$ready" > "$R/ready.new"
+mv "$R/ready.new" "$R/ready"
+echo 'b535-radio: prepared; procd may start owned instances'

@@ -1,0 +1,35 @@
+; WinUSB binding for Huawei B535 USB-boot ROM (12d1:1443) and RAM fastboot (12d1:36dd).
+; Uses only the in-box winusb.sys; no third-party driver code.
+[Version]
+Signature   = "$Windows NT$"
+Class       = USBDevice
+ClassGuid   = {88BAE032-5A81-49f0-BC3D-A4FF138216D6}
+Provider    = %Provider%
+CatalogFile = b535_winusb.cat
+DriverVer   = 12/06/2026,1.0.0.0
+
+[Manufacturer]
+%Provider% = B535, NTamd64
+
+[B535.NTamd64]
+%Rom% = B535_Install, USB\VID_12D1&PID_1443
+%Ram% = B535_Install, USB\VID_12D1&PID_36DD
+
+[B535_Install.NT]
+Include = winusb.inf
+Needs   = WINUSB.NT
+
+[B535_Install.NT.Services]
+Include = winusb.inf
+Needs   = WINUSB.NT.Services
+
+[B535_Install.NT.HW]
+AddReg = B535_AddReg
+
+[B535_AddReg]
+HKR,,DeviceInterfaceGUIDs,0x10000,"{6B1F3A52-8E35-4C1B-9B53-5B53523B0001}"
+
+[Strings]
+Provider = "B535 OpenWrt Installer"
+Rom      = "Huawei B535 USB Boot (ROM)"
+Ram      = "Huawei B535 RAM fastboot"

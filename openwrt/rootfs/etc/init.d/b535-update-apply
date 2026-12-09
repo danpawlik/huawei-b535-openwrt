@@ -1,0 +1,18 @@
+#!/bin/sh /etc/rc.common
+# This build has no /etc/init.d/boot, so /etc/uci-defaults is never applied.
+# Kernel packs (.b535k) place one-shot scripts named *b535*; run those once,
+# before network/wireless start. Foreign uci-defaults files are left alone.
+START=12
+start() {
+	local f
+	for f in /etc/uci-defaults/*b535*; do
+		[ -f "$f" ] || continue
+		if ( . "$f" ); then
+			rm -f "$f"
+			logger -t b535-update "applied ${f##*/}"
+		else
+			logger -t b535-update "failed ${f##*/}, kept for the next boot"
+		fi
+	done
+	sync
+}

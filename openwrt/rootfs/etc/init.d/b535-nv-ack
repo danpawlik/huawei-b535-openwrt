@@ -1,0 +1,10 @@
+#!/bin/sh /etc/rc.common
+# Answer the modem's NV-flush requests (ICC NV channel) so the C-core never
+# stalls ~50 s per NV write. NV is NOT written to flash (stays in modem RAM).
+START=97
+KO=/lib/modules/4.14.280+/b535_nvack.ko
+start() {
+	[ -e /proc/b535_nvack ] && return 0
+	[ -f "$KO" ] || return 1
+	/usr/lib/b535-radio/bin/load-module "$KO" "" || logger -t b535-nv-ack "load failed"
+}

@@ -1,0 +1,63 @@
+#!/bin/sh
+# Thin wrapper so LuCI ACL can allow only this exec with argv.
+# Usage: b535-modem-ctl <b535-modem args...>
+#        b535-modem-ctl uci-lte key=value...   (whitelisted network.lte options, commit without reload)
+export B535_MODEM_LIB="${B535_MODEM_LIB:-/usr/lib/b535-modem}"
+BIN="${B535_MODEM_BIN:-/usr/bin/b535-modem}"
+if [ "$1" = uci-lte ]; then
+	shift
+	uci -q get network.lte >/dev/null || { echo "no network.lte" >&2; exit 1; }
+	for kv in "$@"; do   # validate everything before the first write
+		case "$kv" in *=*) ;; *) echo "expected key=value: $kv" >&2; exit 1;; esac
+		case "${kv%%=*}" in
+			apn|username|password|auth|pdptype|bands|earfcn|pci) ;;
+			*) echo "option not allowed: ${kv%%=*}" >&2; exit 1 ;;
+		esac
+	done
+	for kv in "$@"; do
+		k=${kv%%=*}; v=${kv#*=}
+		if [ -n "$v" ]; then uci set "network.lte.$k=$v"; else uci -q delete "network.lte.$k"; fi
+	done
+	uci commit network; sync
+	exit 0
+fi
+# Long operations (rpcd kills file.exec after 30 s and waits for any "&"/setsid child):
+# run detached via start-stop-daemon -b; the page polls "job". Busy = worker holds $J.lock.
+J=/tmp/b535-modem/job
+# a queued marker whose worker never took the lock (died at start) expires after 15 s
+queued_expire() {
+	if [ -f $J.queued ] && ( flock -n 7 ) 7>>$J.lock; then
+		_q=$(cat $J.queued 2>/dev/null); _now=$(cut -d. -f1 /proc/uptime)
+		[ $(( _now - ${_q:-0} )) -gt 15 ] && rm -f $J.queued
+	fi
+}
+job_busy() { [ -f $J.queued ] || ! ( flock -n 7 ) 7>>$J.lock; }
+case "$1" in freqlock|celllock) shift; set -- lock "$@";; esac
+case "$1 $2" in
+	"lock set"|"lock own"|"lock clear"|"bands set"|"apn set"|"scan "|"speed "|"rank "|"reconnect "|"sim-reconnect "|"apply ")
+		mkdir -p /tmp/b535-modem
+		exec 6>>$J.start; flock 6       # one starter at a time (check + queue is atomic)
+		queued_expire
+		job_busy && { echo "busy" >&2; exit 1; }
+		rm -f /tmp/b535-modem/cell-test.progress
+		rm -f $J.rc $J.out; cut -d. -f1 /proc/uptime > $J.queued  # the worker removes it once it holds $J.lock
+		start-stop-daemon -S -b -x /usr/libexec/b535-modem-job -- "$@" 6>&- ||
+			{ rm -f $J.queued; echo "job start failed" >&2; exit 1; }
+		echo "job=started"; exit 0 ;;
+esac
+if [ "$1" = rank-progress ]; then
+	if [ -s /tmp/b535-modem/cell-test.progress ]; then
+		cat /tmp/b535-modem/cell-test.progress
+		# Only rank records. Other modem jobs can also use job.out.tmp.
+		awk '/^candidate=1 / || (/^earfcn=/ && /\t[{].*[}]$/)' "$J.out.tmp" 2>/dev/null
+	fi
+	exit 0
+fi
+if [ "$1" = job ]; then
+	queued_expire
+	if [ -f $J.rc ] && [ ! -f $J.queued ]; then echo "state=done rc=$(cat $J.rc)"; cat $J.out 2>/dev/null
+	elif job_busy; then echo "state=running"
+	else echo "state=none"; fi
+	exit 0
+fi
+exec "$BIN" "$@"

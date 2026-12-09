@@ -1,0 +1,603 @@
+#!/bin/sh
+# b535-kernel-install — installs a kernel pack (.b535k) or a bare zImage.   (v4.3, 06.12.2026)
+#
+# v4: pack scripts are checked before install (sh -n, rc.common init scripts, enable= targets,
+#     uci-defaults runner, JSON); "check" reports launch readiness (stock autostart markers and
+#     hash lists, launch image, ack service, rc.d links, init scripts, pending uci-defaults);
+#     commit/rollback run it afterwards and repair what is unambiguous (stale pending marker,
+#     disabled ack service, disabled uci-defaults runner).
+#
+# Pack = tar.gz with:
+#   manifest            format=b535-kpack-1, release=, build=, notes=<sha256 of /sys/kernel/notes>,
+#                       optional: name=, enable=<init scripts to enable>
+#   SHA256SUMS          "<sha256>  <path>" for every payload file
+#   kernel/zImage       -> ./kernel/zImage in /tmp/online/b535-launch.tar.gz (required)
+#   kernel/*.dtb        -> ./kernel/<same name> in the launch image (optional, must already exist there,
+#                          must keep the no-map region@ade00000 that b535_wwan needs)
+#   modules/*.ko        -> /lib/modules/<release>/ (optional)
+#   files/<path>        -> /<path> (optional; only usr/ lib/ www/ etc/init.d/ etc/hotplug.d/ etc/uci-defaults/)
+#
+# Commands (JSON on stdout):  status | inspect | check | commit | rollback | job
+# commit/rollback run as a detached worker (rpcd kills calls after 30 s); poll "job".
+# Each install keeps a backup in /etc/b535-kpack-backup/NNNN-bBUILD/ (launch image, replaced files,
+# created files/dirs, radio SHA256SUMS, allow list, rc.d links); "rollback" restores the newest one.
+# A backup is published (renamed from .tmp) only once complete. Only the newest backup is kept:
+# older ones are removed before a new install (undo of a failed install uses the new one).
+IMG=/tmp/online/b535-launch.tar.gz
+SHA=/tmp/online/b535-launch.sha
+UP=/tmp/b535-kernel-upload
+ALLOW=/etc/b535-kernel-notes.allow
+IDENT=/usr/libexec/b535-kernel-identify
+BK=/etc/b535-kpack-backup
+W=/tmp/b535-kpack                 # RAM: job state + per-run work dirs
+RADIO=/usr/lib/b535-radio
+SELF=/usr/libexec/b535-kernel-install
+REL=$(uname -r)
+MAXUNPACK=41943040                # 40 MB unpacked payload (tmpfs is 62 MB)
+O=/tmp/online
+AS=$O/b535-own414-autostart       # stock autostart markers (enabled / disabled / pending)
+LAB=$O/b535-autonomous-lte-lab
+# init scripts whose bytes stock hash-checks before every launch (SHA256SUMS.ack)
+PINNED_INIT="/etc/init.d/b535-own414-ack /etc/init.d/b535-normal-restart"
+
+js() { printf '%s' "$1" | tr '\n\t\r' '   ' | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+num() { _n=$(echo "$1" | sed 's/^0*//'); case "$_n" in ''|*[!0-9]*) echo 0;; *) echo "$_n";; esac; }
+fail() { printf '{"ok":false,"error":"%s"}\n' "$(js "$1")"; exit 0; }
+sha() { sha256sum "$1" | awk '{print $1}'; }
+mget() { sed -n "s/^$1=//p" "$2" | head -n 1; }
+
+identify() { # <zImage>: sets k_release k_build k_notes
+	_id=$("$IDENT" "$1" 2>/dev/null) || return 1
+	k_release=$(echo "$_id" | sed -n 's/.*release=\([^ ]*\).*/\1/p')
+	k_build=$(echo "$_id" | sed -n 's/.*build=\([0-9]*\).*/\1/p')
+	k_notes=$(echo "$_id" | sed -n 's/.*notes=\([0-9a-f]\{64\}\).*/\1/p')
+	[ -n "$k_release" ] && [ -n "$k_build" ] && [ -n "$k_notes" ]
+}
+
+# a destination is safe when every existing component of its directory is a real directory
+# (no symlinked parents) and the file itself is absent or a regular file
+safe_dest() {
+	_p=${1%/*}
+	while [ -n "$_p" ]; do
+		[ -L "$_p" ] && return 1
+		[ -e "$_p" ] && [ ! -d "$_p" ] && return 1
+		_p=${_p%/*}
+	done
+	[ ! -L "$1" ] && { [ ! -e "$1" ] || [ -f "$1" ]; }
+}
+
+# backups: numbered, published ones only (NNNN-bN, no .tmp)
+backups() { ls -1 "$BK" 2>/dev/null | grep -E '^[0-9]+-b[0-9]+$' | sort -n; }
+newest_backup() { backups | tail -n 1; }
+
+# ---------- unpack + verify <upload> into $R/pack; fills $R/targets ("src dest") ----------
+E=
+prepare() { # <upload file> <run dir>
+	E=; _in=$1; R=$2; rm -rf "$R"; mkdir -p "$R/pack" || { E='Нет места в /tmp'; return 1; }
+	[ -f "$_in" ] && [ ! -L "$_in" ] || { E='Сначала загрузите файл'; return 1; }
+	_sig=$(dd if="$_in" bs=1 skip=36 count=4 2>/dev/null | hexdump -e '4/1 "%02x"')
+	_gz=$(dd if="$_in" bs=1 count=2 2>/dev/null | hexdump -e '2/1 "%02x"')
+	if [ "$_sig" = 18286f01 ]; then
+		# bare zImage = a pack with the kernel only
+		mkdir -p "$R/pack/kernel" && cp "$_in" "$R/pack/kernel/zImage" || { E='Нет места в /tmp'; return 1; }
+		identify "$R/pack/kernel/zImage" || { E='Ядро повреждено: не удалось прочитать версию и отпечаток'; return 1; }
+		printf 'format=b535-kpack-1\nrelease=%s\nbuild=%s\nnotes=%s\nname=zImage\n' "$k_release" "$k_build" "$k_notes" > "$R/pack/manifest" &&
+			(cd "$R/pack" && sha256sum kernel/zImage > SHA256SUMS) || { E='Нет места в /tmp'; return 1; }
+		P_KIND=zimage
+	elif [ "$_gz" = 1f8b ]; then
+		# check the headers before extracting: only regular files and dirs, sane names, size limit
+		tar -tvzf "$_in" > "$R/hdr" 2>/dev/null || { E='Архив пакета повреждён'; return 1; }
+		_n=$(wc -l < "$R/hdr")
+		[ "$_n" -gt 0 ] && [ "$_n" -le 400 ] || { E='В пакете слишком много файлов'; return 1; }
+		grep -qv '^[-d]' "$R/hdr" && { E='В пакете есть ссылки или специальные файлы'; return 1; }
+		grep -q ' -> \| link to ' "$R/hdr" && { E='В пакете есть ссылки'; return 1; }
+		_tot=$(awk '{s+=$3} END {print s+0}' "$R/hdr")
+		[ "$_tot" -le $MAXUNPACK ] || { E='Пакет слишком большой после распаковки'; return 1; }
+		tar -tzf "$_in" | sed 's|^\./||; s|/$||' | grep -v '^$' > "$R/names"
+		grep -qv '^[A-Za-z0-9._+/-]*$' "$R/names" && { E='Недопустимые имена в пакете'; return 1; }
+		grep -q '^/\|\(^\|/\)\.\.\(/\|$\)\|//' "$R/names" && { E='Недопустимые пути в пакете'; return 1; }
+		[ -z "$(sort "$R/names" | uniq -d)" ] || { E='Файл повторяется в пакете'; return 1; }
+		tar -xzf "$_in" -C "$R/pack" 2>/dev/null || { E='Не удалось распаковать пакет (нет места в /tmp?)'; return 1; }
+		[ -z "$(find "$R/pack" ! -type f ! -type d 2>/dev/null)" ] || { E='В пакете есть ссылки или устройства'; return 1; }
+		P_KIND=pack
+	else
+		E='Файл не является ни ядром zImage, ни пакетом .b535k'; return 1
+	fi
+	_m="$R/pack/manifest"
+	[ -f "$_m" ] && [ -f "$R/pack/SHA256SUMS" ] || { E='В пакете нет manifest или SHA256SUMS'; return 1; }
+	[ "$(mget format "$_m")" = b535-kpack-1 ] || { E='Неизвестный формат пакета'; return 1; }
+	(cd "$R/pack" && find . -type f ! -name manifest ! -name SHA256SUMS | sed 's|^\./||' | sort) > "$R/have"
+	awk '{print $2}' "$R/pack/SHA256SUMS" | sed 's|^\./||' | sort > "$R/listed"
+	cmp -s "$R/have" "$R/listed" || { E='Список файлов не совпадает с SHA256SUMS'; return 1; }
+	(cd "$R/pack" && sha256sum -c SHA256SUMS >/dev/null 2>&1) || { E='Контрольные суммы пакета не сошлись'; return 1; }
+
+	_z="$R/pack/kernel/zImage"
+	[ -f "$_z" ] || { E='В пакете нет kernel/zImage'; return 1; }
+	_size=$(wc -c < "$_z")
+	[ "$_size" -ge 2000000 ] && [ "$_size" -le 16000000 ] || { E='Размер ядра не подходит'; return 1; }
+	[ "$(dd if="$_z" bs=1 skip=36 count=4 2>/dev/null | hexdump -e '4/1 "%02x"')" = 18286f01 ] || { E='kernel/zImage — не ARM zImage'; return 1; }
+	identify "$_z" || { E='Ядро повреждено: не удалось прочитать версию и отпечаток'; return 1; }
+	P_RELEASE=$(mget release "$_m"); P_BUILD=$(num "$(mget build "$_m")"); P_NOTES=$(mget notes "$_m")
+	P_NAME=$(mget name "$_m" | tr -d '\000-\037'); P_ENABLE=$(mget enable "$_m")
+	[ "$P_RELEASE" = "$k_release" ] && [ "$P_BUILD" = "$(num "$k_build")" ] && [ "$P_NOTES" = "$k_notes" ] ||
+		{ E="manifest не совпадает с ядром (в ядре $k_release #$k_build)"; return 1; }
+	[ "$P_RELEASE" = "$REL" ] || { E="Ядро $P_RELEASE не подходит: система и модули собраны для $REL"; return 1; }
+	for _e in $P_ENABLE; do
+		case "$_e" in *[!A-Za-z0-9_.-]*) E="Недопустимое имя службы: $_e"; return 1;; esac
+	done
+
+	: > "$R/targets"
+	echo "kernel/zImage @./kernel/zImage" >> "$R/targets"
+	tar -tzf "$IMG" 2>/dev/null > "$R/img.list" || { E='Образ запуска не читается'; return 1; }
+	while read -r _f; do
+		case "$_f" in
+			kernel/zImage) ;;
+			kernel/*.dtb)
+				grep -qx "./$_f" "$R/img.list" || { E="В образе запуска нет ./$_f"; return 1; }
+				[ "$(wc -c < "$R/pack/$_f")" -le 65536 ] || { E="$_f слишком большой"; return 1; }
+				[ "$(dd if="$R/pack/$_f" bs=4 count=1 2>/dev/null | hexdump -e '4/1 "%02x"')" = d00dfeed ] || { E="$_f — не dtb"; return 1; }
+				strings -a "$R/pack/$_f" | grep -qx 'region@ade00000' || { E="В $_f нет region@ade00000 (нужна для LTE)"; return 1; }
+				echo "$_f @./$_f" >> "$R/targets" ;;
+			modules/*.ko)
+				case "${_f#modules/}" in */*) E="Вложенные каталоги в modules/: $_f"; return 1;; esac
+				_vm=$(strings -a "$R/pack/$_f" | sed -n 's/^vermagic=\([^ ]*\).*/\1/p' | head -n 1)
+				[ "$_vm" = "$REL" ] || { E="Модуль ${_f#modules/} собран для «${_vm:-?}», нужен $REL"; return 1; }
+				echo "$_f /lib/modules/$REL/${_f#modules/}" >> "$R/targets" ;;
+			files/*)
+				_d=/${_f#files/}
+				case "$_d" in
+					/lib/modules/*) E="Модули кладите в modules/, а не в files$_d"; return 1 ;;
+					$RADIO/SHA256SUMS|$RADIO/kernel-notes.sha256) E="$_d обновляется только установщиком"; return 1 ;;
+					/usr/*|/lib/*|/www/*|/etc/init.d/*|/etc/hotplug.d/*|/etc/uci-defaults/*) ;;
+					*) E="Путь не разрешён для установки: $_d"; return 1 ;;
+				esac
+				echo "$_f $_d" >> "$R/targets" ;;
+			*) E="Неизвестный файл в пакете: $_f"; return 1 ;;
+		esac
+	done < "$R/listed"
+	while read -r _s _d; do
+		case "$_d" in @*) ;; *) safe_dest "$_d" || { E="$_d на роутере — каталог, ссылка или путь через ссылку"; return 1; };; esac
+	done < "$R/targets"
+	check_scripts || return 1
+	return 0
+}
+
+# ---------- payload script checks (before anything is written) ----------
+check_scripts() {
+	_ud=0; _cr=$(printf '\r')
+	while read -r _s _d; do
+		case "$_d" in @*) continue;; esac
+		_f="$R/pack/$_s"
+		for _p in $PINNED_INIT; do
+			[ "$_d" = "$_p" ] && { E="$_d проверяется стоком по хешу перед запуском — заменять нельзя"; return 1; }
+		done
+		_h=$(head -n 1 "$_f" | head -c 80)
+		case "$_h" in
+			'#!/bin/sh'*|'#!/bin/ash'*)
+				grep -q "$_cr" "$_f" && { E="${_d}: в скрипте окончания строк Windows (CR)"; return 1; }
+				_o=$(sh -n "$_f" 2>&1) || { E="${_d}: ошибка синтаксиса: $(echo "$_o" | head -n 1 | sed "s|$_f|файл|")"; return 1; } ;;
+		esac
+		case "$_d" in
+			/etc/init.d/*)
+				[ "$_h" = '#!/bin/sh /etc/rc.common' ] || { E="${_d}: init-скрипт должен начинаться с #!/bin/sh /etc/rc.common"; return 1; }
+				grep -Eq '^(start|start_service|boot)\(\)' "$_f" || { E="${_d}: в init-скрипте нет start()/start_service()"; return 1; } ;;
+			/etc/uci-defaults/*)
+				case "$_h" in '#!/bin/sh'*) ;; *) E="${_d}: uci-defaults должен быть sh-скриптом"; return 1;; esac
+				case "${_d##*/}" in *b535*) _ud=1;; *) E="${_d}: имя должно содержать b535 (их выполняет b535-update-apply)"; return 1;; esac ;;
+			*.json)
+				jsonfilter -i "$_f" -e '@' >/dev/null 2>&1 || { E="${_d}: файл JSON не разбирается"; return 1; } ;;
+		esac
+	done < "$R/targets"
+	for _e in $P_ENABLE; do
+		if [ -f "$R/pack/files/etc/init.d/$_e" ]; then
+			grep -q '^START=[0-9]' "$R/pack/files/etc/init.d/$_e" || { E="Служба $_e: нет START= — включить её нельзя"; return 1; }
+		elif [ ! -x "/etc/init.d/$_e" ]; then
+			E="Служба $_e указана в enable=, но её нет ни в пакете, ни на роутере"; return 1
+		fi
+	done
+	# one-shot uci-defaults need the b535-update-apply runner (this build has no /etc/init.d/boot)
+	if [ $_ud = 1 ]; then
+		[ -f "$R/pack/files/etc/init.d/b535-update-apply" ] || [ -x /etc/init.d/b535-update-apply ] ||
+			{ E='В пакете есть uci-defaults, но нет b535-update-apply, который их выполнит'; return 1; }
+		case " $P_ENABLE " in *" b535-update-apply "*) ;; *)
+			svc_on b535-update-apply ||
+				{ E='В пакете есть uci-defaults, а служба b535-update-apply не включена: добавьте её в enable='; return 1; } ;;
+		esac
+	fi
+	return 0
+}
+
+# ---------- launch readiness: "<lvl>|<what>|<detail>" lines into $CK (lvl: ok warn err) ----------
+# fix=1 repairs only what is unambiguous: a stale pending marker (we are running, so its boot was
+# never acknowledged), the ack service link, the uci-defaults runner when one-shots wait for it.
+CK=
+ck() { printf '%s|%s|%s\n' "$1" "$2" "$(printf '%s' "$3" | tr '|\n' '/ ')" >> "$CK" || CKBAD=1; }
+# service <name> starts at boot: an S??<name> link in rc.d that resolves to /etc/init.d/<name>
+svc_on() {
+	for _l in /etc/rc.d/S[0-9]*"$1"; do
+		case "${_l##*/}" in S[0-9]"$1"|S[0-9][0-9]"$1"|S[0-9][0-9][0-9]"$1") ;; *) continue;; esac
+		[ "$(readlink -f "$_l" 2>/dev/null)" = "/etc/init.d/$1" ] && [ -x "/etc/init.d/$1" ] && return 0
+	done
+	return 1
+}
+hashlist() { # <list> <dir> <title> [remote | soft text]
+	# remote: the directory lives where only stock sees it; soft: a mismatch only selects another stock path
+	if [ ! -f "$1" ]; then ck err "$3" "нет списка ${1##*/} — сток не станет запускать OpenWrt"
+	elif [ ! -d "$2" ] && [ "$4" = remote ]; then ck ok "$3" "из OpenWrt не виден, проверит сток"
+	elif [ ! -d "$2" ]; then ck err "$3" "нет каталога ${2#$O/}"
+	elif (cd "$2" && sha256sum -c "$1" >/dev/null 2>&1); then ck ok "$3" 'суммы сходятся'
+	else
+		_bad=$(cd "$2" && sha256sum -c "$1" 2>/dev/null | grep -v ': OK$' | cut -d: -f1 | head -n 3 | tr '\n' ' ')
+		if [ -n "$4" ] && [ "$4" != remote ]; then ck ok "$3" "$4"
+		else ck err "$3" "не сходятся: ${_bad:-ошибка чтения}— сток не станет запускать OpenWrt"; fi
+	fi
+}
+# the stock system partition (jffs2) is mounted read-only only for this look
+system_hook() {
+	_m=$W/sysro.$$; _n=$(awk -F: '$0 ~ /"system"$/ {sub("mtd","",$1); print $1}' /proc/mtd)
+	if [ -z "$_n" ]; then ck warn 'Сток: крючок запуска' 'раздел system не найден'; return 0; fi
+	mkdir -p "$_m" && mount -t jffs2 -o ro "/dev/mtdblock$_n" "$_m" 2>/dev/null || { rmdir "$_m" 2>/dev/null; ck warn 'Сток: крючок запуска' 'раздел system не смонтировался для чтения'; return 0; }
+	if ! grep -q '/system/custom/bootstrap.sh' "$_m/etc/autorun.sh" 2>/dev/null; then ck err 'Сток: крючок запуска' 'autorun.sh не вызывает bootstrap.sh — сток не запустит OpenWrt'
+	elif ! grep -q 'b535-launch.tar.gz' "$_m/custom/bootstrap.sh" 2>/dev/null; then ck err 'Сток: крючок запуска' 'bootstrap.sh не запускает образ b535-launch.tar.gz'
+	elif [ ! -x "$_m/custom/dropbear" ]; then ck warn 'Сток: крючок запуска' 'нет dropbear для аварийного SSH :2222'
+	else ck ok 'Сток: крючок запуска' 'autorun.sh → bootstrap.sh → образ запуска'; fi
+	umount "$_m" 2>/dev/null; rmdir "$_m" 2>/dev/null
+	return 0
+}
+launch_check() { # <fix 0|1> <out file>
+	_fix=$1; CK=$2; CKBAD=0; : > "$CK" || return 1
+	# --- stock autostart markers ---
+	if [ ! -d "$AS" ]; then ck err 'Автозапуск стока' "нет $AS"; return 0; fi
+	if [ -f "$AS/enabled" ]; then ck ok 'Отметка enabled' 'автозапуск включён'
+	else ck err 'Отметка enabled' 'нет — сток не будет запускать OpenWrt'; fi
+	if [ -e "$AS/disabled" ] || [ -L "$AS/disabled" ]; then
+		case "$(cat "$AS/disabled" 2>/dev/null)" in
+			LTE_STOP_REQUIRES_COLD*) ck warn 'Отметка disabled' 'LTE_STOP_REQUIRES_COLD — сток снимет её сам при холодной загрузке' ;;
+			*) ck err 'Отметка disabled' 'автозапуск выключен вручную' ;;
+		esac
+	else ck ok 'Отметка disabled' 'нет'; fi
+	if [ -e "$AS/pending" ] || [ -L "$AS/pending" ]; then
+		_up=$(cut -d. -f1 /proc/uptime)
+		if [ "$_fix" = 1 ] && [ "$_up" -lt 300 ]; then
+			ck err 'Отметка pending' 'висит, но загрузка ещё не закончилась (служба подтверждения снимет её сама) — проверьте позже'
+		elif [ "$_fix" = 1 ] && [ -f "$AS/pending" ] && [ ! -L "$AS/pending" ]; then
+			_n=$AS/pending.cleared-$(cat /proc/sys/kernel/random/boot_id)
+			if mv -f "$AS/pending" "$_n" 2>/dev/null; then sync; ck warn 'Отметка pending' "висела, снята (сохранена как ${_n##*/})"
+			elif [ ! -e "$AS/pending" ] && [ ! -L "$AS/pending" ]; then ck ok 'Отметка pending' 'нет (её только что сняла служба подтверждения)'
+			else ck err 'Отметка pending' 'висит и не снимается — следующая загрузка останется на стоке'; fi
+		else ck err 'Отметка pending' 'висит — следующая загрузка останется на стоке'; fi
+	else ck ok 'Отметка pending' 'нет'; fi
+	if [ -e "$O/b535-chainload-20261029/enabled" ]; then ck err 'Старый chainload' 'включён — сток откажется запускать'
+	else ck ok 'Старый chainload' 'выключен'; fi
+	# --- stock side: autorun.sh -> bootstrap.sh -> hash-files-arm checks the image -> start-clean.sh ---
+	if [ -f "$O/hash-files-arm" ] && [ ! -L "$O/hash-files-arm" ]; then ck ok 'Сток: проверка образа' 'hash-files-arm на месте'
+	else ck err 'Сток: проверка образа' 'нет /online/hash-files-arm — сток не запустит образ'; fi
+	system_hook
+	# --- launch image ---
+	if (cd "$O" && sha256sum -c b535-launch.sha >/dev/null 2>&1); then
+		_t=$W/check.z.$$
+		if ! tar -tzf "$IMG" > "$_t.list" 2>/dev/null; then ck err 'Образ запуска' 'архив не читается'
+		elif ! grep -qx './start-clean.sh' "$_t.list"; then ck err 'Образ запуска' 'нет start-clean.sh'
+		elif ! grep -qx './chainload/chainload-client-excluded-arm' "$_t.list" || ! grep -qx './chainload/b535_kexec-excluded.ko' "$_t.list" || ! grep -qx './nft-components/bin/ecall-client-arm' "$_t.list"; then
+			ck err 'Образ запуска' 'нет помощников kexec или ecall-client'
+		elif ! grep -qx './kernel/board-nand-4.14.dtb' "$_t.list" || ! tar -xzOf "$IMG" ./kernel/board-nand-4.14.dtb 2>/dev/null | strings -a | grep -qx 'region@ade00000'; then
+			ck err 'Образ запуска' 'нет board-nand-4.14.dtb или в нём нет region@ade00000 (нужна для LTE)'
+		elif tar -xzOf "$IMG" ./kernel/zImage > "$_t" 2>/dev/null && identify "$_t"; then
+			if [ "$k_release" != "$REL" ]; then ck err 'Образ запуска' "ядро $k_release, а система собрана для $REL"
+			elif grep -Fxq "$k_notes" "$ALLOW" 2>/dev/null; then ck ok 'Образ запуска' "сумма сходится, ядро #$(num "$k_build") разрешено для Wi-Fi/LTE"
+			else ck err 'Образ запуска' "ядро #$(num "$k_build") не разрешено для Wi-Fi/LTE (нет в списке ядер)"; fi
+		else ck err 'Образ запуска' 'kernel/zImage не читается'; fi
+		rm -f "$_t" "$_t.list"
+	else ck err 'Образ запуска' 'сумма b535-launch.sha не сходится — сток не запустит'; fi
+	# --- OpenWrt side: what has to run at the next boot ---
+	if [ -x /etc/init.d/b535-own414-ack ]; then
+		if svc_on b535-own414-ack; then ck ok 'Служба подтверждения' 'включена, снимет pending после загрузки'
+		elif [ "$_fix" = 1 ] && /etc/init.d/b535-own414-ack enable >/dev/null 2>&1 && svc_on b535-own414-ack; then ck warn 'Служба подтверждения' 'была выключена, включена'
+		else ck err 'Служба подтверждения' 'выключена — pending не снимется, следующая загрузка останется на стоке'; fi
+	else ck err 'Служба подтверждения' 'нет /etc/init.d/b535-own414-ack'; fi
+	_dl=
+	for _l in /etc/rc.d/S* /etc/rc.d/K*; do [ -L "$_l" ] && [ ! -e "$_l" ] && _dl="$_dl ${_l##*/}"; done
+	if [ -z "$_dl" ]; then ck ok 'Ссылки rc.d' 'все ведут на скрипты'; else ck warn 'Ссылки rc.d' "битые:$_dl"; fi
+	_bs=
+	for _s in /etc/init.d/*; do
+		[ -f "$_s" ] || continue
+		case "$(head -n 1 "$_s")" in '#!/bin/sh'*) sh -n "$_s" 2>/dev/null || _bs="$_bs ${_s##*/}";; esac
+	done
+	if [ -z "$_bs" ]; then ck ok 'Init-скрипты' 'синтаксис в порядке'; else ck err 'Init-скрипты' "ошибка синтаксиса:$_bs"; fi
+	_ud=$(ls /etc/uci-defaults/ 2>/dev/null | grep b535 | tr '\n' ' ')
+	if [ -z "$_ud" ]; then ck ok 'Разовые настройки' 'не ожидаются'
+	elif svc_on b535-update-apply; then ck ok 'Разовые настройки' "выполнятся при загрузке: $_ud"
+	elif [ "$_fix" = 1 ] && [ -x /etc/init.d/b535-update-apply ] && /etc/init.d/b535-update-apply enable >/dev/null 2>&1 && svc_on b535-update-apply; then ck warn 'Разовые настройки' "b535-update-apply включён, выполнит: $_ud"
+	else ck err 'Разовые настройки' "ждут, но их некому выполнить: $_ud"; fi
+	if [ -f "$RADIO/SHA256SUMS" ]; then
+		if (cd "$RADIO" && sha256sum -c SHA256SUMS >/dev/null 2>&1); then ck ok 'Файлы радио' 'суммы сходятся'
+		else ck err 'Файлы радио' 'суммы не сходятся — Wi-Fi не запустится'; fi
+	fi
+	_fk=$(num "$(df -k "$O" | awk 'NR==2 {print $4}')")
+	if [ "$_fk" -ge 8192 ]; then ck ok 'Место на флеше' "$((_fk / 1024)) МБ"; else ck warn 'Место на флеше' "мало: $_fk КБ"; fi
+	[ "$_fix" = 1 ] && sync
+	[ "$CKBAD" = 0 ] || return 1
+	return 0
+}
+ck_list() { grep "^$1|" "$2" | cut -d'|' -f2,3 | sed 's/|/: /' | tr '\n' ';' | sed 's/;$//; s/;/; /g'; }
+ck_summary() { # <file>: one sentence for the job message
+	if grep -q '^err|' "$1"; then echo "Проверка запуска: ОШИБКИ — $(ck_list err "$1")"
+	elif grep -q '^warn|' "$1"; then echo "Проверка запуска: готово; замечания — $(ck_list warn "$1")"
+	else echo 'Проверка запуска: всё готово к холодной загрузке'; fi
+}
+ck_json() { # <file>
+	printf '"ready":%s,"checks":[' "$(grep -q '^err|' "$1" && echo false || echo true)"
+	_sep=
+	while IFS='|' read -r _l _n _t; do
+		printf '%s{"level":"%s","name":"%s","detail":"%s"}' "$_sep" "$_l" "$(js "$_n")" "$(js "$_t")"; _sep=,
+	done < "$1"
+	printf ']'
+}
+
+cur_sha() {
+	case "$1" in
+		@*) tar -xzOf "$IMG" "${1#@}" 2>/dev/null | sha256sum | awk '{print $1}' ;;
+		*) if [ -f "$1" ]; then sha "$1"; else echo -; fi ;;
+	esac
+}
+
+# ---------- job bookkeeping ----------
+job_state() { cat "$W/job.state" 2>/dev/null; }
+worker_alive() { ! ( flock -n 7 ) 7>>"$W/run.lock"; }
+log() { echo "$*" >> "$W/job.log"; }
+finish() { # <true|false> <message>   (the worker still holds run.lock until exit)
+	printf '%s\n' "$2" > "$W/job.msg.tmp" && mv -f "$W/job.msg.tmp" "$W/job.msg"
+	if [ "$1" = true ]; then echo done > "$W/job.state"; else echo failed > "$W/job.state"; fi
+	sync; exit 0
+}
+
+# copy <src> over <dest> atomically; fails without touching dest
+put_file() { # <src> <dest> <mode>
+	_t="$2.kp$$"
+	rm -f "$_t" && cp "$1" "$_t" && chmod "$3" "$_t" && mv -f "$_t" "$2" && cmp -s "$1" "$2" || { rm -f "$_t"; return 1; }
+}
+
+# ---------- restore a backup dir; returns 1 if anything could not be restored ----------
+restore() { # <backup dir>
+	_b=$1; _err=0
+	if [ -f "$_b/b535-launch.tar.gz" ]; then
+		# sum first, image second: a cut between them leaves a pair stock rejects (stays stock), never a wrong kernel
+		put_file "$_b/b535-launch.sha" "$SHA" 644 && put_file "$_b/b535-launch.tar.gz" "$IMG" 644 || _err=1
+	fi
+	while read -r _d; do
+		[ -n "$_d" ] || continue
+		put_file "$_b/files$_d" "$_d" "$(cat "$_b/modes$_d" 2>/dev/null || echo 644)" || _err=1
+	done < "$_b/replaced.list"
+	while read -r _d; do
+		[ -n "$_d" ] || continue
+		rm -f "$_d" || _err=1
+	done < "$_b/new.list"
+	# only directories this install created, deepest first
+	sort -r "$_b/newdirs.list" 2>/dev/null | while read -r _d; do [ -n "$_d" ] && rmdir "$_d" 2>/dev/null; done
+	[ -f "$_b/radio-SHA256SUMS" ] && { put_file "$_b/radio-SHA256SUMS" "$RADIO/SHA256SUMS" 644 || _err=1; }
+	if [ -f "$_b/allow" ]; then put_file "$_b/allow" "$ALLOW" 644 || _err=1
+	elif [ -f "$_b/allow.absent" ]; then rm -f "$ALLOW"; fi
+	while read -r _e; do [ -n "$_e" ] && "/etc/init.d/$_e" disable 2>/dev/null; done < "$_b/enabled.list"
+	sync
+	(cd /tmp/online && sha256sum -c b535-launch.sha >/dev/null 2>&1) || _err=1
+	return $_err
+}
+
+do_commit() {
+	R=$W/run
+	log "Проверяю пакет…"
+	mv -f "$UP" "$W/job.upload" 2>/dev/null || finish false 'Сначала загрузите файл'
+	prepare "$W/job.upload" "$R" || finish false "$E"
+	# files that are already identical are neither backed up nor rewritten (flash wear)
+	: > "$R/t2"
+	while read -r s d; do
+		case "$d" in
+			@*) [ "$(cur_sha "$d")" = "$(sha "$R/pack/$s")" ] || echo "$s $d" >> "$R/t2" ;;
+			*) { [ -f "$d" ] && cmp -s "$R/pack/$s" "$d"; } || echo "$s $d" >> "$R/t2" ;;
+		esac
+	done < "$R/targets"
+	mv -f "$R/t2" "$R/targets" || finish false 'Нет места в /tmp'
+	grep '^[^ ]* @' "$R/targets" > "$R/img.targets"
+	grep -v '^[^ ]* @' "$R/targets" > "$R/fs.targets"
+
+	_img=0; [ -s "$R/img.targets" ] && _img=1
+	# old backups go first (see header), so they count as free space
+	_old=0; for o in $(backups); do _old=$((_old + $(du -sk "$BK/$o" | awk '{print $1}'))); done
+	# backup copy + new image (when rebuilt) + payload files + 2 MB reserve
+	_need=$(( ( $(wc -c < "$IMG") * 2 * _img ) / 1024 + $(du -sk "$R/pack/files" 2>/dev/null | awk '{print $1+0}') * 2 + $(du -sk "$R/pack/modules" 2>/dev/null | awk '{print $1+0}') * 2 + 2048 ))
+	_free=$(df -k /tmp/online | awk 'NR==2 {print $4}')
+	[ $((_free + _old)) -gt "$_need" ] || finish false "Мало места на флеше: нужно ${_need} КБ, свободно ${_free} КБ (+${_old} КБ старых копий)"
+
+	if [ $_img = 1 ]; then
+	log "Собираю новый образ запуска…"
+	mkdir -p "$R/root" "$R/check" || finish false 'Нет места в /tmp'
+	grep -v '/$' "$R/img.list" > "$R/img.files"
+	grep -qx './start-clean.sh' "$R/img.files" || finish false 'В образе запуска нет start-clean.sh'
+	tar -xzf "$IMG" -C "$R/root" || finish false 'Образ запуска не распаковался (нет места в /tmp?)'
+	while read -r s d; do
+		cp "$R/pack/$s" "$R/root/${d#@}" && chmod 644 "$R/root/${d#@}" || finish false "Не удалось подготовить ${d#@}"
+	done < "$R/img.targets"
+	tar -czf "$R/img.new" -C "$R/root" -T "$R/img.files" || finish false 'Не удалось собрать образ запуска'
+	tar -tzf "$R/img.new" | grep -v '/$' > "$R/got.txt"
+	cmp -s "$R/img.files" "$R/got.txt" || finish false 'Состав образа запуска изменился'
+	tar -xzf "$R/img.new" -C "$R/check" || finish false 'Новый образ не распаковался'
+	while read -r f; do
+		cmp -s "$R/root/$f" "$R/check/$f" || finish false "Файл $f в новом образе повреждён"
+	done < "$R/img.files"
+	while read -r s d; do
+		cmp -s "$R/pack/$s" "$R/check/${d#@}" || finish false "$s не попал в новый образ"
+	done < "$R/img.targets"
+	rm -rf "$R/root" "$R/check"
+	fi
+
+	# ---- backup: built in NNNN.tmp, published by rename once complete ----
+	mkdir -p "$BK" || finish false 'Не удалось создать каталог резервных копий'
+	rm -rf "$BK"/*.tmp
+	for o in $(backups); do rm -rf "$BK/$o"; done
+	sync
+	_last=$(newest_backup); _seq=$(( $(num "${_last%%-*}") + 1 ))
+	B=$BK/$(printf '%04d' $_seq)-b$P_BUILD
+	T=$B.tmp
+	log "Сохраняю копию прежнего состояния (${B##*/})…"
+	{
+		mkdir -p "$T/files" "$T/modes" &&
+		{ [ $_img = 0 ] || { cp "$IMG" "$T/b535-launch.tar.gz" && cp "$SHA" "$T/b535-launch.sha" &&
+			cmp -s "$IMG" "$T/b535-launch.tar.gz"; }; } &&
+		cp "$R/pack/manifest" "$T/installed-manifest" &&
+		: > "$T/replaced.list" && : > "$T/new.list" && : > "$T/newdirs.list" && : > "$T/enabled.list" &&
+		uname -v > "$T/running-before"
+	} || { rm -rf "$T"; finish false 'Не удалось сохранить прежний образ (мало места?)'; }
+	_ok=1
+	while read -r s d; do
+		if [ -f "$d" ]; then
+			mkdir -p "$T/files${d%/*}" "$T/modes${d%/*}" && cp -p "$d" "$T/files$d" && cmp -s "$d" "$T/files$d" &&
+				ls -l "$d" | awk '{m=$1; o=0; for(i=2;i<=10;i++){o=o*2+(substr(m,i,1)!="-")} printf "%o\n", o}' > "$T/modes$d" &&
+				echo "$d" >> "$T/replaced.list" || { _ok=0; break; }
+		else
+			echo "$d" >> "$T/new.list" || { _ok=0; break; }
+			_p=${d%/*}
+			while [ -n "$_p" ] && [ ! -d "$_p" ]; do
+				grep -qx "$_p" "$T/newdirs.list" || echo "$_p" >> "$T/newdirs.list" || { _ok=0; break; }
+				_p=${_p%/*}
+			done
+		fi
+	done < "$R/fs.targets"
+	[ $_ok = 1 ] || { rm -rf "$T"; finish false 'Не удалось сохранить заменяемые файлы (мало места?)'; }
+	if [ -f "$RADIO/SHA256SUMS" ]; then cp -p "$RADIO/SHA256SUMS" "$T/radio-SHA256SUMS" || { rm -rf "$T"; finish false 'Не удалось сохранить SHA256SUMS радио'; }; fi
+	if [ -f "$ALLOW" ]; then cp -p "$ALLOW" "$T/allow" || { rm -rf "$T"; finish false 'Не удалось сохранить список ядер'; }
+	else : > "$T/allow.absent"; fi
+	for e in $P_ENABLE; do
+		[ -x "/etc/init.d/$e" ] && "/etc/init.d/$e" enabled && continue
+		echo "$e" >> "$T/enabled.list"
+	done
+	sync
+	mv "$T" "$B" || { rm -rf "$T"; finish false 'Не удалось сохранить резервную копию'; }
+	sync
+
+	undo() { if restore "$B"; then finish false "$1 — всё возвращено как было"; else finish false "$1; откат прошёл с ошибками, копия: $B"; fi; }
+
+	log "Устанавливаю файлы…"
+	while read -r s d; do
+		if [ -f "$d" ]; then mode=$(cat "$B/modes$d")
+		else case "$s" in files/usr/bin/*|files/usr/sbin/*|files/usr/libexec/*|files/etc/init.d/*|files/lib/netifd/proto/*|files/lib/netifd/wireless/*) mode=755;; *) mode=644;; esac
+		fi
+		safe_dest "$d" && mkdir -p "${d%/*}" && put_file "$R/pack/$s" "$d" "$mode" || undo "Не удалось установить $d"
+	done < "$R/fs.targets"
+	# radio files are hash-pinned by prepare-radio: keep its list in step (literal path match)
+	if [ -f "$RADIO/SHA256SUMS" ] && grep -q " $RADIO/" "$R/fs.targets"; then
+		cp "$RADIO/SHA256SUMS" "$R/rsums" || undo 'Нет места в /tmp'
+		while read -r s d; do
+			case "$d" in "$RADIO"/*) ;; *) continue;; esac
+			r=${d#$RADIO/}; h=$(sha "$d")
+			awk -v r="$r" -v h="$h" '$2 == r { $0 = h "  " r; n++ } { print } END { exit n > 1 }' "$R/rsums" > "$R/rsums.n" &&
+				mv -f "$R/rsums.n" "$R/rsums" || undo "Запись $r в SHA256SUMS радио неоднозначна"
+		done < "$R/fs.targets"
+		cmp -s "$R/rsums" "$RADIO/SHA256SUMS" || put_file "$R/rsums" "$RADIO/SHA256SUMS" 644 || undo 'Не удалось обновить SHA256SUMS радио'
+		(cd "$RADIO" && sha256sum -c SHA256SUMS >/dev/null 2>&1) || undo 'Файлы радио не сходятся с SHA256SUMS'
+	fi
+
+	log "Разрешаю ядро для Wi-Fi/LTE…"
+	if ! grep -Fxq "$P_NOTES" "$ALLOW" 2>/dev/null; then
+		{ cat "$ALLOW" 2>/dev/null; echo "$P_NOTES"; } > "$R/allow" && put_file "$R/allow" "$ALLOW" 644 || undo 'Не удалось записать отпечаток ядра'
+	fi
+
+	if [ $_img = 1 ]; then
+	log "Записываю образ запуска…"
+	printf '%s  b535-launch.tar.gz\n' "$(sha "$R/img.new")" > "$R/sha.new" || undo 'Нет места в /tmp'
+	# image first, then its sum: a power cut in between leaves a pair stock rejects (stays stock, see README)
+	put_file "$R/img.new" "$IMG" 644 || undo 'Не удалось записать образ запуска на флеш'
+	put_file "$R/sha.new" "$SHA" 644 || undo 'Не удалось записать сумму образа'
+	fi
+	sync
+	(cd /tmp/online && sha256sum -c b535-launch.sha >/dev/null 2>&1) || undo 'Проверка образа запуска не прошла'
+	while read -r e; do
+		[ -n "$e" ] || continue
+		[ -x "/etc/init.d/$e" ] && "/etc/init.d/$e" enable || log "служба $e не включена"
+	done < "$B/enabled.list"
+	_nb=$(backups | wc -l)
+	backups | awk -v n="$_nb" 'NR <= n - 1' | while read -r o; do rm -rf "$BK/$o"; done
+	rm -f "$W/job.upload"; rm -rf "$R"
+	sync
+	_nf=$(wc -l < "$B/replaced.list"); _nn=$(wc -l < "$B/new.list")
+	log "Проверяю отметки и скрипты для следующего запуска…"
+	launch_check 1 "$W/last-check" || echo 'err|Проверка запуска|не удалось записать отчёт (нет места в /tmp?)' > "$W/last-check"
+	finish true "Установлено: ядро #$P_BUILD${P_NAME:+ ($P_NAME)}; файлов заменено: $_nf, добавлено: $_nn. $( [ $_img = 1 ] && echo 'образ запуска обновлён' || echo 'ядро и dtb те же, образ запуска не трогали'). $(ck_summary "$W/last-check"). Изменения вступят в силу после холодной перезагрузки."
+}
+
+do_rollback() {
+	log "Возвращаю прежнее состояние…"
+	_n=$(newest_backup)
+	[ -n "$_n" ] || finish false 'Нет резервной копии'
+	restore "$BK/$_n" || finish false "Откат выполнен с ошибками, копия сохранена: $BK/$_n"
+	rm -rf "$BK/$_n"; sync
+	launch_check 1 "$W/last-check" || echo 'err|Проверка запуска|не удалось записать отчёт (нет места в /tmp?)' > "$W/last-check"
+	finish true "Возвращено состояние до установки $_n. $(ck_summary "$W/last-check"). Нужна холодная перезагрузка."
+}
+
+start_job() { # <worker command>
+	mkdir -p "$W" || fail 'Нет места в /tmp'
+	exec 6>>"$W/start.lock"; flock 6
+	worker_alive && fail 'Установка уже выполняется'
+	rm -f "$W/job.msg" "$W/job.log"; echo running > "$W/job.state"
+	start-stop-daemon -S -b -x "$SELF" -- "$1" 6>&- || { echo failed > "$W/job.state"; fail 'Не удалось запустить установку'; }
+	# wait until the worker holds run.lock, so "job" can tell a dead worker from a starting one
+	_i=0; while [ $_i -lt 20 ] && ! worker_alive && [ "$(job_state)" = running ]; do sleep 1; _i=$((_i+1)); done
+	printf '{"ok":true,"started":true}\n'
+}
+
+case "${1:-}" in
+status)
+	build=0; pinned=false; zsha=
+	mkdir -p "$W"; t=$W/status.z.$$
+	if tar -xzOf "$IMG" ./kernel/zImage > "$t" 2>/dev/null && identify "$t"; then
+		build=$(num "$k_build"); zsha=$(sha "$t")
+		grep -Fxq "$k_notes" "$ALLOW" 2>/dev/null && pinned=true
+	fi
+	rm -f "$t"
+	free=$(num "$(df -k /tmp/online | awk 'NR==2 {print $4}')")
+	incoming=false; [ -f "$UP" ] && incoming=true
+	busy=false; worker_alive && busy=true
+	printf '{"ok":true,"build":%s,"pinned":%s,"sha256":"%s","free_kb":%s,"incoming":%s,"backup":"%s","running":"%s","release":"%s","busy":%s}\n' \
+		"$build" "$pinned" "$zsha" "$free" "$incoming" "$(js "$(newest_backup)")" "$(js "$(uname -v)")" "$(js "$REL")" "$busy"
+	;;
+inspect)
+	mkdir -p "$W" || fail 'Нет места в /tmp'
+	worker_alive && fail 'Идёт установка, подождите'
+	R=$W/inspect.$$
+	trap 'rm -rf "$R"' EXIT
+	prepare "$UP" "$R" || fail "$E"
+	printf '{"ok":true,"kind":"%s","release":"%s","build":%s,"notes":"%s","name":"%s","enable":"%s","pinned":%s,"files":[' \
+		"$P_KIND" "$(js "$P_RELEASE")" "$P_BUILD" "$P_NOTES" "$(js "$P_NAME")" "$(js "$P_ENABLE")" \
+		"$(grep -Fxq "$P_NOTES" "$ALLOW" 2>/dev/null && echo true || echo false)"
+	sep=
+	while read -r s d; do
+		c=$(cur_sha "$d"); n=$(sha "$R/pack/$s")
+		if [ "$c" = - ]; then st=new; elif [ "$c" = "$n" ]; then st=same; else st=replace; fi
+		case "$d" in @./*) shown="образ запуска: ${d#@./}";; *) shown=$d;; esac
+		printf '%s{"path":"%s","state":"%s","size":%s}' "$sep" "$(js "$shown")" "$st" "$(num "$(wc -c < "$R/pack/$s")")"; sep=,
+	done < "$R/targets"
+	printf ']}\n'
+	;;
+check)
+	mkdir -p "$W" || fail 'Нет места в /tmp'
+	worker_alive && fail 'Идёт установка, подождите'
+	# read-only: repairs happen only after commit/rollback
+	launch_check 0 "$W/check.$$" || { rm -f "$W/check.$$"; fail 'Проверка не удалась: нет места в /tmp'; }
+	printf '{"ok":true,'; ck_json "$W/check.$$"; printf '}\n'
+	rm -f "$W/check.$$"
+	;;
+commit) start_job run-commit ;;
+rollback)
+	[ -n "$(newest_backup)" ] || fail 'Нет резервной копии'
+	start_job run-rollback ;;
+run-commit|run-rollback)
+	mkdir -p "$W"; exec 7>>"$W/run.lock"; flock -n 7 || exit 1
+	if [ "$1" = run-commit ]; then do_commit; else do_rollback; fi ;;
+job)
+	st=$(job_state); [ -n "$st" ] || st=none
+	[ "$st" = running ] && ! worker_alive && st=failed
+	printf '{"ok":true,"state":"%s","log":"%s","message":"%s"}\n' "$st" \
+		"$(js "$(tail -n 1 "$W/job.log" 2>/dev/null)")" "$(js "$(cat "$W/job.msg" 2>/dev/null)")"
+	;;
+*) echo '{"ok":false,"error":"unknown"}'; exit 1 ;;
+esac

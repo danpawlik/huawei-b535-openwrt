@@ -1,0 +1,1 @@
+{"luci-b535-icc":{"description":"Read B535 ICC modem status","read":{"ubus":{"file":["exec"]},"file":{"/usr/libexec/b535-icc-status":["exec"]}}}}

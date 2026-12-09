@@ -1,0 +1,39 @@
+{
+	"admin/system/flash": {
+		"action": {
+			"type": "firstchild"
+		}
+	},
+	"admin/system/flash/firmware": {
+		"title": "Прошивка",
+		"order": 1,
+		"action": {
+			"type": "view",
+			"path": "system/flash"
+		},
+		"depends": {
+			"acl": [
+				"luci-mod-system-flash"
+			]
+		}
+	},
+	"admin/system/flash/kernel": {
+		"action": {
+			"type": "alias",
+			"path": "admin/b535/kernel"
+		}
+	},
+	"admin/b535/kernel": {
+		"title": "Обновление ядра",
+		"order": 20,
+		"action": {
+			"type": "view",
+			"path": "b535/kernel"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-b535-kernel"
+			]
+		}
+	}
+}

@@ -1,0 +1,448 @@
+#!/bin/sh
+# b535-modem — LTE modem control for Huawei B535 (own 4.14 kernel, ltev41ro >= v45).
+# Settings live in UCI network.lte (apn username password auth pdptype bands earfcn pci)
+# and are pushed to the modem by "apply" (proto setup does it at every connect,
+# because the modem forgets them on power cycle: its NV is never flushed to flash).
+LIB=${B535_MODEM_LIB:-/usr/lib/b535-modem}
+. "$LIB/modem.sh"
+. "$LIB/units.sh"
+. "$LIB/cell-test.sh"
+LOCK=/tmp/b535-modem.lock
+
+usage() {
+	cat <<'EOF'
+Usage: b535-modem <command>
+  status [-j|--json]           signal, cell, operator, number, IP
+  ca-query                     query live carrier aggregation flags
+  ca-status                    timestamp, modem band mask, lock and radio report
+  info                         plmn= operator= number=
+  apn get | apn set <apn|""> [user] [pass] [auth 0|1|2] [pdp 1|2|3]
+  bands get | bands set <hex64|"1,3,7">
+  lock get | lock set <earfcn> [pci] | lock clear
+  scan                         nearby LTE cells (5-20 s)
+  apply                        push UCI settings to the modem (no reconnect)
+  reconnect                    re-activate data and refresh the interface
+  sim-reconnect                search again after SIM insertion and restore LTE data
+EOF
+}
+
+# serialize changing commands: flock held on fd 8 until this process exits
+# (the watchdog in b535-lte-up skips its turn while it is held)
+lock_take() { exec 8>>/tmp/b535-modem.cli.lock && flock 8 || { echo "cannot take modem lock" >&2; exit 1; }; }
+
+# decimal without leading zeros (ash reads 08/09 as bad octal); empty if not a number
+dec() { case "$1" in ''|*[!0-9]*) echo "";; *) _d=$(echo "$1" | sed 's/^0*//'); echo "${_d:-0}";; esac; }
+
+uci_get() { uci -q get network.lte.$1; }
+uci_put() { if [ -n "$2" ]; then uci -q set network.lte.$1="$2"; else uci -q delete network.lte.$1; true; fi; }
+
+save_bands() {
+	if [ -n "$1" ]; then
+		uci -q set network.lte.bands="$1"
+	elif uci -q get network.lte.bands >/dev/null; then
+		uci -q delete network.lte.bands
+	fi
+}
+
+bands_list_to_mask() {
+	_lo=0; _hi=0
+	for _b in $(echo "$*" | tr ',;' '  ' | sed 's/[Bb]//g'); do
+		case "$_b" in ''|*[!0-9]*) continue;; esac
+		[ "$_b" -ge 1 ] && [ "$_b" -le 64 ] || continue
+		if [ "$_b" -le 32 ]; then _lo=$((_lo | (1 << (_b-1)))); else _hi=$((_hi | (1 << (_b-33)))); fi
+	done
+	printf '%08x%08x' $_hi $_lo
+}
+
+# relink netifd after the bearer changed (new IP)
+iface_refresh() {   # "up" on an up interface is a no-op: cycle it
+	ubus call network.interface.lte down >/dev/null 2>&1
+	sleep 1
+	ubus call network.interface.lte up >/dev/null 2>&1
+}
+
+# force a network re-attach: narrow bands to the serving one, then restore.
+# (PS detach/attach and CFUN 4/1 do not recover on this kernel; this does.)
+# Only on explicit user action (APN change): repeated re-attaches make the network
+# reject the SIM and the modem stays without service until a power cycle.
+reattach() {
+	_ra_full=$(uci_get bands); [ -n "$_ra_full" ] || _ra_full=$B5_LMASK_ALL
+	_ra_band=$(cat $B5_Q/h112_band 2>/dev/null)
+	[ "${_ra_band:-0}" -gt 0 ] 2>/dev/null || return 0      # not camped: nothing to re-attach
+	b5_bands_set "$(bands_list_to_mask $_ra_band)" >/dev/null 2>&1
+	sleep 3
+	# always restore (also when the narrowing reported an error), and check it
+	_ra_i=0
+	while [ $_ra_i -lt 3 ]; do
+		b5_bands_set "$_ra_full" >/dev/null 2>&1 && return 0
+		_ra_i=$((_ra_i+1)); sleep 2
+	done
+	echo "band restore failed" >&2; return 1
+}
+
+# serving cell is on EARFCN $1 (from the modem's own band/DL frequency report)
+camped_on() {
+	_cb=$(cat $B5_Q/h112_band 2>/dev/null); _cf=$(cat $B5_Q/h112_dl_freq 2>/dev/null)
+	[ "${_cb:-0}" -gt 0 ] 2>/dev/null && [ "$(b535_earfcn_from_rf100k "$_cb" "$_cf")" = "$1" ]
+}
+
+# re-attach happens inside the modem on band/APN change; then make sure cid1 is up
+reconnect() {   # [settle seconds]: let a band/APN re-attach start first
+	[ -n "$1" ] && sleep "$1"
+	_ip=$(b5_ensure_ip 45) || { echo "no bearer" >&2; return 1; }
+	_cur=$(ip -4 -o addr show dev wwan0 2>/dev/null | awk '{print $4}' | cut -d/ -f1)
+	[ "$_cur" = "$_ip" ] || iface_refresh || { echo "interface refresh failed" >&2; return 1; }
+	echo ok
+}
+
+sim_reconnect() {
+	b5_plmn >/dev/null 2>&1
+	case "$?" in
+		0) reconnect; return ;;
+		1) ;;
+		*) echo "Модем не ответил на запрос регистрации" >&2; return 1 ;;
+	esac
+
+	actual=$(b5_bands_get) || { echo "Не удалось прочитать диапазоны модема" >&2; return 1; }
+	actual=${actual#mask=}
+	case "$actual" in
+		0000000000000000|''|*[!0-9a-f]*)
+			echo "Модем вернул некорректную маску диапазонов" >&2
+			return 1 ;;
+	esac
+	if [ "${#actual}" -ne 16 ] ||
+	   [ $(( 0x${actual:0:8} & ~0x${B5_LMASK_ALL:0:8} )) -ne 0 ] ||
+	   [ $(( 0x${actual:8:8} & ~0x${B5_LMASK_ALL:8:8} )) -ne 0 ]; then
+		echo "Исходную маску диапазонов нельзя безопасно восстановить" >&2
+		return 1
+	fi
+	temporary=0000000000000004
+	[ "$actual" = "$temporary" ] && temporary=0000000000000001
+
+	# Change only the transient mask. A failed reply can still mean the modem applied it.
+	b5_bands_set "$temporary" >/dev/null 2>&1
+	sleep 5
+	for attempt in 1 2 3; do
+		if b5_bands_set "$actual" >/dev/null 2>&1; then
+			sleep 8
+			reconnect
+			return
+		fi
+		[ "$attempt" = 3 ] || sleep 2
+	done
+	echo "Не удалось вернуть исходный набор диапазонов модема" >&2
+	return 1
+}
+
+apply() {   # push UCI -> modem; prints what changed
+	_apn=$(uci_get apn); _pdp=$(uci_get pdptype); _auth=$(uci_get auth)
+	case "$_pdp" in IP|ip|1) _pdp=1;; IPV6|ipv6|2) _pdp=2;; *) _pdp=3;; esac
+	_err=0
+	_cur=$(b5_apn_get 1) || return 1
+	case "$_cur" in *" pdp=$_pdp apn=$_apn") ;; *) if b5_apn_set 1 "$_apn" $_pdp; then echo "apn=$_apn"; else _err=1; fi;; esac
+	# always push auth: clearing user/password must also reach the modem (fast with nvack)
+	b5_auth_set 1 "${_auth:-0}" "$(uci_get username)" "$(uci_get password)" >/dev/null || _err=1
+	_m=$(uci_get bands); [ -n "$_m" ] || _m=$B5_LMASK_ALL
+	if _cm=$(b5_bands_get); then
+		[ "$_cm" = "mask=$_m" ] || { if b5_bands_set "$_m"; then echo "bands=$_m"; else _err=1; fi; }
+	else
+		echo "cannot read modem band mask" >&2
+		_err=1
+	fi
+	_e=$(dec "$(uci_get earfcn)"); _p=$(dec "$(uci_get pci)")
+	_cl=$(b5_lock_get) || return 1          # unknown lock state: change nothing
+	if [ -n "$_e" ]; then
+		_want="lock=freq earfcn=$_e"; [ -n "$_p" ] && _want="lock=cell earfcn=$_e pci=$_p"
+		[ "$_cl" = "$_want" ] || { if b5_lock_set "$_e" "$_p"; then echo "$_want"; else _err=1; fi; }
+	else
+		[ "$_cl" = lock=none ] || { if b5_lock_clear; then echo "lock=none"; else _err=1; fi; }
+	fi
+	return $_err
+}
+
+status() {
+	Q=$B5_Q
+	g() { cat $Q/$1 2>/dev/null; }
+	_band=$(g h112_band); _dlf=$(g h112_dl_freq)
+	_ip=$(ip -4 -o addr show dev wwan0 2>/dev/null | awk '{print $4}' | cut -d/ -f1)
+	_plmn=$(b5_plmn 2>/dev/null); _op=$(b5_opname "$_plmn"); _num=$(b5_msisdn 2>/dev/null)
+	_lk=$(b5_lock_get 2>/dev/null); _lt=; [ -n "$_lk" ] && _lt=none; _le=; _lp=
+	case "$_lk" in *lock=cell*) _lt=cell;; *lock=freq*) _lt=freq;; esac
+	_le=$(echo "$_lk" | sed -n 's/.*earfcn=\([0-9]*\).*/\1/p'); _lp=$(echo "$_lk" | sed -n 's/.*pci=\([0-9]*\).*/\1/p')
+	_earfcn=$(b535_earfcn_from_rf100k "$_band" "$_dlf")
+	if [ "$1" = -j ] || [ "$1" = --json ]; then
+		printf '{"lte_signal_valid":"%s",' "$(g lte_signal_valid)"
+		printf '"rssi_dbm":"%s","rsrp_dbm":"%s","rsrq_db":"%s","sinr_db":"%s","csq_raw":"%s",' \
+			"$(b535_rssi_dbm $(g rssi_raw))" "$(b535_rsrp_dbm $(g rsrp_raw))" "$(b535_rsrq_db $(g rsrq_raw))" "$(b535_sinr_db $(g sinr_raw))" "$(g csq_raw)"
+		printf '"rssi_raw":"%s","rsrp_raw":"%s","rsrq_raw":"%s","sinr_raw":"%s",' "$(g rssi_raw)" "$(g rsrp_raw)" "$(g rsrq_raw)" "$(g sinr_raw)"
+		# ul_*: empty when the report has no UL (frequency 0) or the band is DL-only (B32)
+		_ulf=$(g h112_ul_freq)
+		printf '"band":"%s","dl_freq_100khz":"%s","dl_mhz":"%s","ul_freq_100khz":"%s","ul_mhz":"%s","earfcn_est":"%s",' \
+			"$_band" "$_dlf" "$(b535_rf_mhz $_dlf)" "$_ulf" "$(b535_ul_mhz "$_band" "$_ulf")" "$_earfcn"
+		printf '"dl_bw_idx":"%s","dl_bw_mhz":"%s","ul_bw_idx":"%s","ul_bw_mhz":"%s",' \
+			"$(g h112_dl_bw)" "$(b535_bw_mhz $(g h112_dl_bw))" "$(g h112_ul_bw)" "$(b535_ul_bw_mhz "$_band" "$_ulf" "$(g h112_ul_bw)")"
+		# Both reads are snapshots. Attach age only if they describe the same report.
+		# ca_h112_known=0: no LWCLASH report was ever accepted (then scell_num is not a value).
+		# ca_report_scells is a count configured by the network at the time of the last report.
+		_radio=$(g h112_radio)
+		printf '%s\n' "$_radio" | awk -v fresh="$(g h112_fresh)" '
+			NR == 1 && /^records=/ {
+				for (i=1; i<=NF; i++) {
+					if ($i ~ /^total=[0-9]+$/) { total=$i; total_n=substr($i,7) }
+					if ($i ~ /^scell_num=[0-4]$/) count=substr($i,11)
+				}
+			}
+			END {
+				n=split(fresh, fields, " ")
+				for (i=1; i<=n; i++) {
+					if (fields[i] ~ /^known=[01]$/) known=substr(fields[i],7)
+					if (fields[i] ~ /^total=[0-9]+$/) fresh_total=fields[i]
+					if (fields[i] ~ /^age_ms=[0-9]+$/) age=substr(fields[i],8)
+				}
+				printf "\"ca_h112_known\":\"%s\",\"ca_h112_total\":\"%s\",", known, total_n
+				printf "\"ca_report_scells\":\"%s\",\"ca_report_age_ms\":\"%s\",", count,
+					(total && total == fresh_total ? age : "")
+			}'
+		# SCell details of the same h112_radio snapshot (empty list = none configured / no report)
+		printf '"ca_scells":['
+		_sep=
+		printf '%s\n' "$_radio" | b535_scell_rows | {
+			while read -r _i _ul _dl _ulbw _dlbw _mimo; do
+				b535_scell_fields "$_ul" "$_dl" "$_ulbw" "$_dlbw"
+				printf '%s{"i":"%s","band":"%s","band_candidates":"%s","dl_freq_100khz":"%s","dl_mhz":"%s","earfcn_est":"%s","ul_freq_100khz":"%s","ul_mhz":"%s","dl_bw_idx":"%s","dl_bw_mhz":"%s","ul_bw_idx":"%s","ul_bw_mhz":"%s","mimo":"%s"}' \
+					"$_sep" "$_i" "$_sc_band" "$_sc_cand" "$_dl" "$_sc_dlmhz" "$_sc_earfcn" "$_ul" "$_sc_ulmhz" "$_dlbw" "$_sc_dlbw" "$_ulbw" "$_sc_ulbw" "$_mimo"
+				_sep=,
+			done
+		}
+		printf '],'
+		# LCACELL: semantics of the cell index and of "actived" are NOT confirmed
+		# (does cell0 include the PCell?). Counts are raw flags, not a CA verdict.
+		g h60_telemetry | awk '
+			NR == 1 {
+				for (i=1; i<=NF; i++) {
+					if ($i ~ /^known=[01]$/) known=substr($i,7)
+					if ($i ~ /^total=[0-9]+$/) total=substr($i,7)
+					if ($i ~ /^values_binary=[01]$/) binary=substr($i,15)
+					if ($i ~ /^age_ms=[0-9]+$/) age=substr($i,8)
+				}
+			}
+			/^cell[0-7] / {
+				for (i=2; i<=NF; i++) {
+					if ($i == "actived=1") act++
+					if ($i == "dlConfigured=1") dlc++
+					if ($i == "ulConfigured=1") ulc++
+				}
+				rows++
+			}
+			END {
+				ok = (known == "1" && binary == "1" && rows == 8)
+				printf "\"ca_h60_known\":\"%s\",\"ca_h60_total\":\"%s\",\"ca_h60_values_binary\":\"%s\",", known, total, binary
+				printf "\"ca_h60_active\":\"%s\",\"ca_h60_dl_configured\":\"%s\",\"ca_h60_ul_configured\":\"%s\",", (ok ? act+0 : ""), (ok ? dlc+0 : ""), (ok ? ulc+0 : "")
+				printf "\"ca_h60_age_ms\":\"%s\",\"ca_h60_semantics\":\"unconfirmed\",", age
+			}'
+		printf '"mimo":"%s","qam":"%s","scell_num":"%s","rat":"%s","submode":"%s",' "$(g h112_mimo)" "$(g h112_qam)" "$(g h112_scell_num)" "$(g rat)" "$(g submode)"
+		printf '"eps_registered":"%s","ps_reg_state":"%s","ip":"%s",' "$(g eps_registered)" "$(g ps_reg_state)" "$_ip"
+		printf '"operator":"%s","plmn":"%s","number":"%s","lock":"%s","lock_earfcn":"%s","lock_pci":"%s"}\n' \
+			"$_op" "$_plmn" "${_num:-none}" "$_lt" "$_le" "$_lp"
+		return 0
+	fi
+	echo "operator:   ${_op:-?} (${_plmn:-?})"
+	echo "number:     ${_num:-none}"
+	echo "signal:     RSRP $(b535_rsrp_dbm $(g rsrp_raw)) dBm  RSRQ $(b535_rsrq_db $(g rsrq_raw)) dB  SINR $(b535_sinr_db $(g sinr_raw)) dB  RSSI $(b535_rssi_dbm $(g rssi_raw)) dBm"
+	_ulf=$(g h112_ul_freq)
+	_ulm=$(b535_ul_mhz "$_band" "$_ulf")
+	echo "cell:       B$_band  EARFCN~$_earfcn  DL $(b535_rf_mhz $_dlf) MHz${_ulm:+  UL $_ulm MHz}  BW $(b535_bw_mhz $(g h112_dl_bw)) MHz"
+	# SCells from the last LWCLASH report ("configured by the network"; the report is an event)
+	g h112_radio | b535_scell_rows | while read -r _i _ul _dl _ulbw _dlbw _mimo; do
+		b535_scell_fields "$_ul" "$_dl" "$_ulbw" "$_dlbw"
+		if [ -n "$_sc_band" ]; then _bl="B$_sc_band"
+		elif [ -n "$_sc_cand" ]; then _bl="band ? (B$_sc_cand)"
+		else _bl="band ?"; fi
+		echo "scell$_i:     $_bl  DL ${_sc_dlmhz:-?} MHz${_sc_ulmhz:+  UL $_sc_ulmhz MHz}  BW $_sc_dlbw MHz  MIMO code $_mimo"
+	done
+	echo "lock:       $_lk"
+	echo "IPv4:       ${_ip:-(none)}"
+}
+
+ca_query() {
+ local i offset modem_error
+ if ! CTRL="$(b5_le32 "$B5_AT")0000000000000000" b5_xact 115 0x11032 11033 "" "$B5_AT" 3500 ||
+    [ "${#B5_HX}" != 128 ]; then
+  echo "LCACELLQRY: no validated response" >&2
+  return 1
+ fi
+ modem_error=$(b5_u 56 4)
+ printf 'modem_error=%s\n' "$modem_error"
+ [ "$modem_error" = 0 ] || return 1
+ for i in 0 1 2 3 4 5 6 7; do
+  offset=$((64+i*8))
+  printf 'cell=%s ul_configured=%s dl_configured=%s active=%s\n' "$i" \
+   "$(b5_u "$offset" 1)" "$(b5_u "$((offset+2))" 1)" "$(b5_u "$((offset+4))" 1)"
+ done
+}
+
+[ $# -lt 1 ] && { usage; exit 1; }
+cmd=$1; shift
+case "$cmd" in
+	status) status "$@" ;;   # read-only: channel access is serialized by flock in b5_xact
+	ca-query) ca_query ;;
+	ca-status)
+		exec 8>>/tmp/b535-modem.cli.lock
+		flock -n 8 || { echo "modem settings are being changed, try again" >&2; exit 1; }
+		mask=$(b5_bands_get) || { echo "cannot read modem band mask" >&2; exit 1; }
+		frequency_lock=$(b5_lock_get) || { echo "cannot read modem frequency lock" >&2; exit 1; }
+		configured_mask=$(uci_get bands)
+		# registration comes from the modem reply (b5_plmn: 0 registered, 1 not, other = no reply),
+		# the same rule sim_reconnect uses; "unknown" when the modem did not answer
+		b5_plmn >/dev/null 2>&1
+		case "$?" in 0) registration=yes;; 1) registration=no;; *) registration=unknown;; esac
+		echo "timestamp=$(date +%s) $mask configured_mask=${configured_mask:-$B5_LMASK_ALL} $frequency_lock registration=$registration"
+		cat "$B5_Q/h112_radio"
+		# SCell details with the band derived from the DL frequency (see units.sh)
+		cat "$B5_Q/h112_radio" 2>/dev/null | b535_scell_rows | while read -r _i _ul _dl _ulbw _dlbw _mimo; do
+			b535_scell_fields "$_ul" "$_dl" "$_ulbw" "$_dlbw"
+			_row="ca_scell=1 idx=$_i dl_100khz=$_dl ul_100khz=$_ul dl_bw_mhz=$_sc_dlbw mimo=$_mimo"
+			[ -z "$_sc_band" ] || _row="$_row band=$_sc_band"
+			[ -z "$_sc_cand" ] || _row="$_row band_candidates=$_sc_cand"
+			[ -z "$_sc_dlmhz" ] || _row="$_row dl_mhz=$_sc_dlmhz"
+			[ -z "$_sc_ulmhz" ] || _row="$_row ul_mhz=$_sc_ulmhz"
+			[ -z "$_sc_ulbw" ] || _row="$_row ul_bw_mhz=$_sc_ulbw"
+			[ -z "$_sc_earfcn" ] || _row="$_row earfcn_est=$_sc_earfcn"
+			echo "$_row"
+		done
+		cat "$B5_Q/h112_fresh" 2>/dev/null | sed 's/^/ca_fresh=1 /'
+		cat "$B5_Q/h60_telemetry" 2>/dev/null | sed 's/^/ca_lcacell=1 /' ;;
+	info) _p=$(b5_plmn); echo "plmn=$_p operator=$(b5_opname "$_p" | tr ' ' _) number=$(b5_msisdn)" ;;
+	apn)
+		[ "$1" = set ] && lock_take
+		case "$1" in
+			get|"") _c=$(b5_apn_get 1) || exit 1
+				echo "$_c user=$(uci_get username) auth=$(uci_get auth)" ;;
+			set) shift
+				uci_put apn "$1"; uci_put username "$2"; uci_put password "$3"; uci_put auth "$4"; uci_put pdptype "$5"
+				uci commit network; sync
+				apply >/dev/null && reattach && reconnect 8 ;;
+			*) usage; exit 1 ;;
+		esac ;;
+	bands)
+		[ "$1" = set ] && lock_take
+		case "$1" in
+			get|"") _actual=$(b5_bands_get) || { echo "cannot read modem band mask" >&2; exit 1; }
+				echo "$_actual supported=$B5_LMASK_ALL" ;;
+			set) shift; _m=$(echo "$*" | tr 'A-F' 'a-f')
+				# hex only as 0x... or exactly 16 digits; anything else is a band list "1,3,7"
+				case "$_m" in
+					0x*) _m=${_m#0x} ;;
+					*[,\;\ ]*) _m=$(bands_list_to_mask "$*") ;;
+					*) [ "${#_m}" = 16 ] || _m=$(bands_list_to_mask "$*") ;;
+				esac
+				case "$_m" in *[!0-9a-f]*|"") echo "bad mask" >&2; exit 1;; esac
+				[ ${#_m} -le 16 ] || { echo "bad mask" >&2; exit 1; }
+				while [ ${#_m} -lt 16 ]; do _m=0$_m; done
+				# never select bands the modem does not have
+				_m=$(printf '%08x%08x' $(( 0x${_m:0:8} & 0x${B5_LMASK_ALL:0:8} )) $(( 0x${_m:8:8} & 0x${B5_LMASK_ALL:8:8} )))
+				[ "$_m" = 0000000000000000 ] && { echo "empty band set" >&2; exit 1; }
+				previous_mask=$(b5_bands_get) || { echo "cannot read modem band mask" >&2; exit 1; }
+				if [ "$previous_mask" != "mask=$_m" ] && ! b5_bands_set "$_m"; then
+					[ "$(b5_bands_get)" = "$previous_mask" ] ||
+						b5_bands_set "${previous_mask#mask=}" || echo "could not restore previous LTE bands" >&2
+					echo "modem did not confirm requested LTE bands" >&2
+					exit 1
+				fi
+
+				previous_config=$(uci_get bands)
+				config_mask=$_m
+				[ "$_m" = "$B5_LMASK_ALL" ] && config_mask=
+				if ! save_bands "$config_mask" || ! uci commit network; then
+					uci_put bands "$previous_config"
+					[ "$previous_mask" = "mask=$_m" ] ||
+						b5_bands_set "${previous_mask#mask=}" || echo "could not restore previous LTE bands" >&2
+					echo "could not save LTE bands" >&2
+					exit 1
+				fi
+				sync
+				reconnect 8 ;;
+			*) usage; exit 1 ;;
+		esac ;;
+	lock|freqlock|celllock)
+		case "$1" in set|own|clear) lock_take;; esac
+		case "$1" in
+			get|"") b5_lock_get ;;
+			set|own) _e=$(dec "$2"); _p=$(dec "$3")
+				[ -n "$_e" ] && [ "$_e" -le 262143 ] || { echo "bad earfcn" >&2; exit 1; }
+				[ -z "$3" ] || { [ -n "$_p" ] && [ "$_p" -le 503 ]; } || { echo "bad pci" >&2; exit 1; }
+				if [ "$1" = own ] && ! cell_own_selection "$_e" "$_p"; then
+					echo "Сота не подтверждена для текущего оператора. Обновите поиск." >&2
+					exit 1
+				fi
+				# refuse cells of other operators seen in the last scan
+				_own=$(b5_plmn 2>/dev/null)
+				if [ -n "$_own" ] && [ -s $B5_CACHE/scan ]; then
+					_pat="earfcn=$_e "; [ -n "$_p" ] && _pat="earfcn=$_e pci=$_p "
+					_seen=$(grep "^$_pat" $B5_CACHE/scan | sed -n 's/.* plmn=\([0-9-]*\) .*/\1/p' | sort -u)
+					if [ -n "$_seen" ] && ! echo "$_seen" | grep -qx "$_own"; then
+						echo "cell belongs to $(echo $_seen | tr ' ' ,), SIM network is $_own" >&2; exit 1
+					fi
+				fi
+				_prev=$(b5_lock_get) || { echo "cannot read current lock" >&2; exit 1; }
+				# switching straight from one locked cell to another that then fails left the
+				# modem without network until a reboot: drop the old lock first, let it re-camp
+				if [ "$_prev" != lock=none ]; then
+					b5_lock_restore lock=none || { echo "cannot remove the current lock" >&2; exit 1; }
+					sleep 3; _t=0
+					while [ $_t -lt 90 ] && ! b5_plmn >/dev/null 2>&1; do sleep 3; _t=$((_t+3)); done
+					b5_plmn >/dev/null 2>&1 || { echo "cell not usable, lock reverted (previous lock removed too)" >&2
+						uci_put earfcn ""; uci_put pci ""; uci commit network; sync; exit 1; }
+				fi
+				_want="lock=freq earfcn=$_e"; [ -n "$_p" ] && _want="lock=cell earfcn=$_e pci=$_p"
+				_ok=0
+				b5_lock_set "$_e" "$_p" >/dev/null 2>&1 || b5_lock_set "$_e" "$_p" >/dev/null 2>&1
+				if [ "$(b5_lock_get 2>/dev/null)" = "$_want" ]; then
+					# give the modem up to ~60 s to camp there and bring data back
+					sleep 3
+					if [ "$1" = own ]; then
+						[ -n "$_own" ] && cell_wait_operator "$_own" 24 && cell_refresh_address 18 &&
+							cell_confirmation "$_e" "$_p" "$_own" >/dev/null && _ok=1
+					else
+						_t=0; while [ $_t -lt 30 ] && ! camped_on "$_e"; do sleep 3; _t=$((_t+3)); done
+						camped_on "$_e" && b5_ensure_ip 30 >/dev/null && reconnect >/dev/null && _ok=1
+					fi
+				fi
+				if [ $_ok = 1 ]; then
+					if uci_put earfcn "$_e" && uci_put pci "$_p" && uci commit network; then
+						sync; echo ok
+					else
+						uci -q revert network; b5_lock_restore lock=none
+						echo "locked, but the setting could not be saved; lock removed" >&2; exit 1
+					fi
+				else
+					# always fall back to "no lock": re-locking the previous cell right after a
+					# rejection left the modem without network until a reboot (tested 06.12.2026)
+					if b5_lock_restore lock=none; then
+						uci_put earfcn ""; uci_put pci ""; uci commit network; sync
+						if [ "$_prev" != lock=none ]; then
+							echo "cell not usable, lock reverted (previous lock removed too)" >&2
+						else
+							echo "cell not usable, lock reverted" >&2
+						fi
+					else
+						echo "cell not usable and the lock could not be undone ($(b5_lock_get 2>/dev/null))" >&2
+					fi
+					exit 1
+				fi ;;
+			clear) b5_lock_clear || b5_lock_clear || { echo "modem did not clear the lock" >&2; exit 1; }
+				[ "$(b5_lock_get)" = lock=none ] || { echo "modem did not clear the lock" >&2; exit 1; }
+				uci_put earfcn ""; uci_put pci ""; uci commit network; sync
+				echo ok ;;
+			*) usage; exit 1 ;;
+		esac ;;
+	scan) lock_take; mkdir -p $B5_CACHE; b5_scan > $B5_CACHE/scan.new; _rc=$?
+		cat $B5_CACHE/scan.new; [ $_rc = 0 ] && { mv -f $B5_CACHE/scan.new $B5_CACHE/scan || _rc=1; }; exit $_rc ;;
+	speed) [ "$#" -eq 0 ] || exit 2; exec /usr/libexec/b535-lte-speed ;;
+	rank) [ "$#" -eq 0 ] || exit 2; lock_take; cell_rank ;;
+	apply) lock_take; apply ;;
+	reconnect) lock_take; reconnect ;;
+	sim-reconnect) [ "$#" -eq 0 ] || exit 2; lock_take; sim_reconnect ;;
+	-h|--help|help) usage ;;
+	*) usage; exit 1 ;;
+esac

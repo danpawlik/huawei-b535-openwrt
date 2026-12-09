@@ -1,0 +1,10 @@
+config B535_RADIO_VERSION
+	tristate "Experimental B535 boot version snapshot"
+	depends on ARM
+	help
+	  Read-only opaque boot record. b535-version.c is unchanged.
+	  bsp_get_version_info() stays NULL until the existing two-capture
+	  filter passes, and a failed init publishes no snapshot bytes.
+	  Module unload still clears the snapshot. Built-in keeps a
+	  successful snapshot for the boot lifetime so a built-in caller
+	  can link the symbol. ICC transport activation is not this option.

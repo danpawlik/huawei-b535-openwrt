@@ -1,0 +1,56 @@
+#!/bin/sh
+set -eu
+DIR=/tmp/online/b535-clean-70564460
+A=/tmp/online/b535-own414-autostart
+OLD=/tmp/online/kernel-candidates
+keep=${1:-}
+if [ -z "$keep" ] && [ -f "$A/chosen-zimage" ]; then
+ keep=$(awk 'NR==1 {print $1}' "$A/chosen-zimage")
+fi
+case "$keep" in
+ zImage|zImage-4.14.280+-build*) ;;
+ *) echo '{"ok":false,"error":"no chosen kernel"}'; exit 1 ;;
+esac
+case "$keep" in */*) echo '{"ok":false,"error":"bad name"}'; exit 1 ;; esac
+removed=
+# legacy loader directory (pre single-image chain); absent on r3 installs
+if [ -d "$DIR" ]; then
+[ -f "$DIR/$keep" ] && [ ! -L "$DIR/$keep" ] || { echo '{"ok":false,"error":"chosen kernel missing"}'; exit 1; }
+if [ "$keep" != zImage ]; then
+ cp "$DIR/$keep" "$DIR/zImage.new"
+ cmp "$DIR/$keep" "$DIR/zImage.new"
+ mv "$DIR/zImage.new" "$DIR/zImage"
+fi
+img=$(sha256sum "$DIR/zImage" | awk '{print $1}')
+dtb=$(sha256sum "$DIR/board-nand-4.14.dtb" | awk '{print $1}')
+printf '%s  zImage\n%s  board-nand-4.14.dtb\n' "$img" "$dtb" > "$A/SHA256SUMS.kernel.new"
+mv "$A/SHA256SUMS.kernel.new" "$A/SHA256SUMS.kernel"
+sync
+for f in "$DIR"/zImage-*; do
+ [ -f "$f" ] && [ ! -L "$f" ] || continue
+ rm -f "$f"
+ removed="$removed ${f##*/}"
+done
+fi
+for f in "$OLD"/zImage "$OLD"/zImage-*; do
+ [ -e "$f" ] || continue
+ rm -f "$f"
+ removed="$removed candidates/${f##*/}"
+done
+# 06.12.2026: after a successful own boot nothing old is kept
+# - the allow list keeps only the running kernel (a kpack rollback restores the list from its backup)
+ALLOW=/etc/b535-kernel-notes.allow
+notes=$(sha256sum /sys/kernel/notes | awk '{print $1}')
+if grep -Fxq "$notes" "$ALLOW" 2>/dev/null && [ "$(awk 'NF' "$ALLOW" | wc -l)" -gt 1 ]; then
+ echo "$notes" > "$ALLOW.new"
+ mv -f "$ALLOW.new" "$ALLOW"
+ removed="$removed old-kernel-notes"
+fi
+# - archived autostart markers (the live ones are exactly pending / disabled / enabled)
+for f in "$A"/pending.* "$A"/disabled.archived-* "$A"/disabled.before-*; do
+ [ -f "$f" ] && [ ! -L "$f" ] || continue
+ rm -f "$f"
+ removed="$removed ${f##*/}"
+done
+sync
+printf '{"ok":true,"kept":"zImage","removed":"%s"}\n' "${removed# }"

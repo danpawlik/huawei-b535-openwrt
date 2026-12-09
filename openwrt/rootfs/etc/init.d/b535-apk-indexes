@@ -1,0 +1,6 @@
+#!/bin/sh /etc/rc.common
+START=18
+start() {
+ /usr/libexec/b535-apk-indexes restore >/tmp/b535-apk-index-restore.log 2>&1 || logger -t b535-apk-indexes 'No matching APK index seed; use Software Update lists.'
+ return 0
+}

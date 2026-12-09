@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+
+theme=/luci-static/b535
+[ -r /etc/config/luci ] || exit 0
+[ -r "/www$theme/cascade.css" ] || exit 1
+[ -r /usr/share/ucode/luci/template/themes/b535/header.ut ] || exit 1
+[ "$(uci -q get luci.themes.B535Modern || :)" != "$theme" ] || exit 0
+
+uci -q batch <<EOT
+set luci.themes.B535Modern=$theme
+set luci.main.mediaurlbase=$theme
+commit luci
+EOT

@@ -1,0 +1,19 @@
+{
+	"luci-app-b535-kernel": {
+		"description": "Install a kernel pack (kernel + modules + files)",
+		"read": {
+			"ubus": {
+				"b535kernel": [ "status", "job", "check" ]
+			}
+		},
+		"write": {
+			"cgi-io": [ "upload" ],
+			"file": {
+				"/tmp/b535-kernel-upload": [ "write" ]
+			},
+			"ubus": {
+				"b535kernel": [ "inspect", "commit", "rollback" ]
+			}
+		}
+	}
+}

@@ -1,0 +1,9 @@
+
+config system
+	option hostname 'OpenWrt'
+	option timezone 'MSK-3'
+	option zonename 'Europe/Moscow'
+	option log_proto 'udp'
+	option conloglevel '8'
+	option cronloglevel '7'
+

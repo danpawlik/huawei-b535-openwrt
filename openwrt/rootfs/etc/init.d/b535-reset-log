@@ -1,0 +1,34 @@
+#!/bin/sh /etc/rc.common
+
+START=97
+STOP=01
+
+record() {
+	local event="$1" dir=/etc/b535-reset-log boot seconds stamp last tmp
+	umask 077
+	mkdir -p "$dir" || return 1
+	read -r boot </proc/sys/kernel/random/boot_id || return 1
+	read -r seconds _ </proc/uptime || return 1
+	stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)" || return 1
+	last="$(tail -n 1 "$dir/events" 2>/dev/null)"
+	case "$last" in
+		*" boot=$boot event=$event "*) return 0 ;;
+	esac
+	tmp="$(mktemp "$dir/events.XXXXXX")" || return 1
+	if ! {
+		if [ -f "$dir/events" ]; then tail -n 31 "$dir/events"; fi
+		printf '%s boot=%s event=%s uptime=%s\n' "$stamp" "$boot" "$event" "$seconds"
+	} >"$tmp" || ! mv -f "$tmp" "$dir/events"; then
+		rm -f "$tmp"
+		return 1
+	fi
+	sync
+}
+
+start() {
+	record start
+}
+
+stop() {
+	record clean-shutdown
+}

@@ -1,0 +1,13 @@
+#!/bin/sh
+. /usr/share/libubox/jshn.sh
+json_init
+json_add_string boot_id "$(cat /proc/sys/kernel/random/boot_id)"
+json_add_string uptime "$(cut -d ' ' -f1 /proc/uptime)"
+json_add_string icc "$(cat /sys/module/b535_icc58/parameters/status 2>/dev/null)"
+json_add_string vos "$(cat /sys/module/b535_packet_v41/parameters/run 2>/dev/null)"
+json_add_string rnic "$(cat /sys/module/b535_packet_v41/parameters/dormant_status 2>/dev/null)"
+P=/sys/module/ltev41ro/parameters
+for field in sim_reg eps_registered eps_valid ps_reg_state states cid1_valid transport_error sysmode_valid rat submode radio result blocked owned head_channel head_length head_sender head_receiver head_msgid; do
+ json_add_string "$field" "$(cat "$P/$field" 2>/dev/null)"
+done
+json_dump

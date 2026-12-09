@@ -1,0 +1,33 @@
+{
+	"admin/b535": {
+		"title": "Доп. меню",
+		"order": 30,
+		"action": {
+			"type": "firstchild",
+			"preferred": "mobile",
+			"recurse": true
+		}
+	},
+	"admin/b535/mobile": {
+		"title": "Мобильная сеть",
+		"order": 10,
+		"action": {
+			"type": "view",
+			"path": "network/b535_mobile"
+		},
+		"depends": {
+			"acl": [
+				"luci-b535-mobile"
+			],
+			"fs": {
+				"/usr/libexec/b535-modem-status": "executable"
+			}
+		}
+	},
+	"admin/network/b535_lte": {
+		"action": {
+			"type": "alias",
+			"path": "admin/b535/mobile"
+		}
+	}
+}

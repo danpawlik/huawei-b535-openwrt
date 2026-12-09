@@ -1,0 +1,20 @@
+#!/bin/sh /etc/rc.common
+START=99
+start() {
+ A=/tmp/online/b535-own414-autostart
+ [ -f "$A/enabled" ] && [ -f "$A/pending" ] || return 0
+ [ "$(cat /proc/sys/kernel/osrelease)" = "4.14.280+" ] || return 1
+ uname -a | grep -q OpenWrt || return 1
+ if [ -f "$A/expected-notes" ]; then
+  [ "$(sha256sum /sys/kernel/notes | awk '{print $1}')" = "$(awk 'NR==1 {print $1}' "$A/expected-notes")" ] || return 1
+ fi
+ boot=$(cat /proc/sys/kernel/random/boot_id)
+ echo "own kernel acknowledged boot=$boot" > "$A/status"
+ rm -f "$A/pending"
+ if /usr/libexec/b535-kernel-prune >> "$A/status" 2>&1; then
+  echo "old kernels removed" >> "$A/status"
+ else
+  echo "old kernel removal failed" >> "$A/status"
+ fi
+ sync
+}

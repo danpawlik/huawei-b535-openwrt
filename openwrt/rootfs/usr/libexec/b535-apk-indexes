@@ -1,0 +1,104 @@
+#!/bin/sh
+# Preserve signed indexes only; APK payloads and credentials never enter this seed.
+set -eu
+LC_ALL=C
+export LC_ALL
+state=/usr/share/b535/apk-indexes
+cache=/tmp/cache/apk
+apk=/usr/bin/apk
+lock=/tmp/b535-apk-indexes.lock
+
+fingerprint() {
+ printf 'B535-APK-INDEX-CONFIG-v1\n'
+ test -f /etc/apk/arch && test ! -L /etc/apk/arch || return 1
+ for file in /etc/apk/arch /etc/apk/repositories /etc/apk/repositories.d/*.list /lib/apk/repositories.d/*.list /etc/apk/keys/*; do
+  test -e "$file" || continue
+  test -f "$file" && test ! -L "$file" || return 1
+  sha256sum "$file" || return 1
+ done
+}
+
+validate() {
+ seed=$1
+ test -d "$seed" && test ! -L "$seed" || return 1
+ for name in CONFIG SHA256SUMS; do
+  test -f "$seed/$name" && test ! -L "$seed/$name" || return 1
+ done
+ fingerprint | cmp -s - "$seed/CONFIG" || return 1
+ count=0
+ while read -r hash name extra; do
+  test -z "${extra:-}" || return 1
+  printf '%s\n' "$hash" | grep -Eq '^[0-9a-f]{64}$' || return 1
+  printf '%s\n' "$name" | grep -Eq '^APKINDEX\.[0-9a-f]{8}\.tar\.gz$' || return 1
+  test -f "$seed/$name" && test ! -L "$seed/$name" || return 1
+  count=$((count+1))
+ done < "$seed/SHA256SUMS"
+ test "$count" -gt 0 && test "$count" -le 32 || return 1
+ (cd "$seed" && sha256sum -c SHA256SUMS >/dev/null 2>&1)
+}
+
+restore() {
+ seed=$state/current
+ if ! validate "$seed"; then
+  seed=$state/previous
+  validate "$seed" || { echo 'No matching verified APK index seed; use Update lists.' >&2; return 1; }
+ fi
+ mkdir -p "$cache"
+ test -d "$cache" && test ! -L "$cache" || return 1
+ restored=0
+ while read -r hash name; do
+  target=$cache/$name
+  test ! -L "$target" || return 1
+  if test ! -s "$target"; then
+   cp "$seed/$name" "$target.seed.$$"
+   mv -f "$target.seed.$$" "$target"
+   restored=$((restored+1))
+  fi
+ done < "$seed/SHA256SUMS"
+ echo "Restored $restored verified APK indexes from NAND (no package archives)."
+}
+
+refresh() {
+ mkdir "$lock" 2>/dev/null || { echo 'APK index seed refresh already active.' >&2; return 1; }
+ new=$state/.new.$$
+ trap 'rm -rf "$new"; rmdir "$lock" 2>/dev/null || true' EXIT HUP INT TERM
+ mkdir -p "$state"
+ test ! -L "$state" || return 1
+ mkdir "$new"
+ fingerprint > "$new/CONFIG"
+ : > "$new/SHA256SUMS"
+ count=0
+ bytes=0
+ for file in "$cache"/APKINDEX.*.tar.gz; do
+  test -f "$file" && test ! -L "$file" || continue
+  name=${file##*/}
+  printf '%s\n' "$name" | grep -Eq '^APKINDEX\.[0-9a-f]{8}\.tar\.gz$' || continue
+  size=$(wc -c < "$file")
+  bytes=$((bytes+size)); count=$((count+1))
+  test "$bytes" -le 8388608 && test "$count" -le 32 || { echo 'APK index seed size limit exceeded.' >&2; return 1; }
+  cp "$file" "$new/$name"
+  (cd "$new" && sha256sum "$name") >> "$new/SHA256SUMS"
+ done
+ test "$count" -gt 0 || { echo 'No APK indexes to preserve.' >&2; return 1; }
+ # APK checks the signatures against the configured trusted public keys.
+ "$apk" --no-network --repositories-file /dev/null verify "$new"/APKINDEX.*.tar.gz >/dev/null
+ validate "$new" || return 1
+ # A failed update/verification never replaces the known-good seed.
+ test ! -L "$state/current" && test ! -L "$state/previous" || return 1
+ rm -rf "$state/previous"
+ if test -d "$state/current"; then mv "$state/current" "$state/previous"; fi
+ if ! mv "$new" "$state/current"; then
+  test -d "$state/current" || mv "$state/previous" "$state/current"
+  return 1
+ fi
+ sync
+ rm -rf "$state/previous"
+ echo "Preserved $count signed APK indexes ($bytes bytes); package archives excluded."
+}
+
+case "${1:-}" in
+ restore) restore ;;
+ refresh) refresh ;;
+ fingerprint) fingerprint ;;
+ *) echo 'Usage: b535-apk-indexes {restore|refresh|fingerprint}' >&2; exit 2 ;;
+esac

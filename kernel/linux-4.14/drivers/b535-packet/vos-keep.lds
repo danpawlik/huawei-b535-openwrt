@@ -1,0 +1,1 @@
+SECTIONS { __param : { KEEP(*(__param)) } .modinfo : { KEEP(*(.modinfo)) } __ksymtab : { KEEP(*(SORT(___ksymtab+*))) } __ksymtab_gpl : { KEEP(*(SORT(___ksymtab_gpl+*))) } __ksymtab_strings : { KEEP(*(__ksymtab_strings)) } }

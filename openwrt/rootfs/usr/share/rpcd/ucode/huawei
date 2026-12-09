@@ -1,0 +1,33 @@
+'use strict';
+import { popen, mkstemp } from 'fs';
+function invoke(suffix) {
+ let fd=popen('/usr/libexec/b535-radio-client --client '+suffix,'r');
+ if (!fd) return {error:'Radio bridge unavailable'};
+ let text=fd.read('all'); fd.close();
+ try {return json(text);} catch {return {error:'Invalid radio bridge response'};}
+}
+return {huawei: {
+ status: {args:{ubus_rpc_session:''},call:()=>invoke('status')},
+ wifi_status: {args:{ubus_rpc_session:''},call:()=>invoke('wifi-status')},
+ apn_status: {args:{ubus_rpc_session:''},call:()=>invoke('apn-status')},
+ auto_apn: {args:{ubus_rpc_session:''},call:()=>invoke('auto-apn')},
+ interfaces: {args:{ubus_rpc_session:''},call:()=>invoke('interfaces')},
+ set_wifi: {args:{settings:'',ubus_rpc_session:''},call:function(req){
+  if (length(req.args.settings)>8192) return {ok:false,error:'Settings too large'};
+  let settings;try {settings=json(req.args.settings);} catch {return {ok:false,error:'Invalid Wi-Fi settings'};}
+  if (type(settings)!='object') return {ok:false,error:'Invalid Wi-Fi settings'};
+  // Unlinked mode-0600 temporary file: password never appears in shell argv.
+  let data=mkstemp('/tmp/wifi-XXXXXX');if(!data)return {ok:false,error:'Cannot allocate request'};
+  data.write(req.args.settings);data.flush();data.seek(0);
+  let result=invoke('set-wifi < /proc/self/fd/'+data.fileno());data.close();return result;
+ }},
+ set_mobile_data: {args:{enabled:'',ubus_rpc_session:''},call:function(req){
+  if (req.args.enabled!='0'&&req.args.enabled!='1') return {ok:false,error:'Invalid data switch'};
+  return invoke('set-data --enabled '+req.args.enabled);
+ }},
+ set_lte: {args:{mode:'00',mask:'auto',ubus_rpc_session:''},call:function(req){
+  let mode=req.args.mode,mask=req.args.mask;
+  if ((mode!='00'&&mode!='03')||!(mask=='auto'||match(mask,/^[0-9a-fA-F]{1,16}$/))) return {ok:false,error:'Invalid LTE selection'};
+  return invoke('set-lte --mode '+mode+' --mask '+mask);
+ }}
+}};

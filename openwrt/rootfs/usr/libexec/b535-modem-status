@@ -1,0 +1,10 @@
+#!/bin/sh
+# JSON status for LuCI (fs.exec). Uses b535-modem status --json.
+export B535_MODEM_LIB="${B535_MODEM_LIB:-/usr/lib/b535-modem}"
+BIN="${B535_MODEM_BIN:-/usr/bin/b535-modem}"
+if [ ! -x "$BIN" ]; then
+	# work-tree fallback
+	_d=$(CDPATH= cd -- "$(dirname "$0")/.." 2>/dev/null && pwd)
+	[ -x "$_d/bin/b535-modem" ] && BIN="$_d/bin/b535-modem"
+fi
+exec "$BIN" status --json

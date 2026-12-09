@@ -1,0 +1,87 @@
+{
+ "files": {
+  "online/b535-launch.sha": {
+   "mode": 420,
+   "sha256": "7a4af182305daf2aecd52ee91a41e0d10f919cdd9be54626aa1188b4e7e7fb32",
+   "size": 85,
+   "type": "file"
+  },
+  "online/b535-launch.tar.gz": {
+   "mode": 420,
+   "sha256": "7f07a6d1ad4c67901fe683b146c993125f1090407b9c8f5daf1f57d5c3a2677e",
+   "size": 4680818,
+   "type": "file"
+  },
+  "online/hash-files-arm": {
+   "mode": 493,
+   "sha256": "7486f54f864d9b703ab182e2933674a76f04f7282f5712e57bc42026e6d66bb0",
+   "size": 85204,
+   "type": "file"
+  },
+  "system/custom/bootstrap.sh": {
+   "mode": 493,
+   "sha256": "0c8a938c699d593de2ec175bd33cf11e8c58f05a1930c903a7534a30903f29c3",
+   "size": 2371,
+   "type": "file"
+  },
+  "system/custom/dropbear": {
+   "mode": 488,
+   "sha256": "437458f5db3ce4e221c9b375898811312c651fbf4fab97781a78689e4264359c",
+   "size": 382840,
+   "type": "file"
+  },
+  "system/custom/dropbearkey": {
+   "mode": 488,
+   "sha256": "0d390c7c275083f0d8ccd46c6a9cfb6b86c7bc38520544bb3e4aab9c789eb61e",
+   "size": 210232,
+   "type": "file"
+  },
+  "system/etc/autorun.sh": {
+   "mode": 493,
+   "sha256": "b9c810946ff2c09a4e9db5b297db02447032b6fbd62d29c6f9e1a7995d953aef",
+   "size": 329,
+   "type": "file"
+  },
+  "webui/openwrt-root.squashfs": {
+   "mode": 420,
+   "sha256": "78ac134f9888ea61ec290f03bd62580479d8555bed2e28cb6f908fca185845c2",
+   "size": 6684672,
+   "type": "file"
+  }
+ },
+ "finalized": true,
+ "format": "b535-native-file-release-v1",
+ "kernel_release": "4.14.280+",
+ "launch_sha256": "7f07a6d1ad4c67901fe683b146c993125f1090407b9c8f5daf1f57d5c3a2677e",
+ "managed_roots": [
+  "/system/custom",
+  "/system/etc/autorun.sh",
+  "/system/etc/passwd",
+  "/online/hash-files-arm",
+  "/online/b535-launch.tar.gz",
+  "/online/b535-launch.sha",
+  "/online/forkop-state",
+  "/online/b535-chainload-20261029",
+  "/online/b535-own414-autostart",
+  "/online/b535-autonomous-lte-lab",
+  "/online/b535-clean-70564460",
+  "/online/b535-lte-nat-0711",
+  "/online/openwrt-standalone-4.14-v1",
+  "/app/webroot/openwrt-root.squashfs"
+ ],
+ "model": "Huawei B535-232a",
+ "native_profile": "B535-232a-SP12-4.14.280+",
+ "payload_sha256": "efe49c13157c4c266678f635600d63073b5798780a189d75d87286a6db140419",
+ "provision_root_password_empty": false,
+ "release_id": "own414-20261209-r4",
+ "retired_roots": [
+  "/online/forkop-state",
+  "/online/b535-chainload-20261029",
+  "/online/b535-autonomous-lte-lab",
+  "/online/b535-clean-70564460",
+  "/online/b535-lte-nat-0711",
+  "/online/openwrt-standalone-4.14-v1"
+ ],
+ "root_squashfs_sha256": "78ac134f9888ea61ec290f03bd62580479d8555bed2e28cb6f908fca185845c2",
+ "status": "r4-built-20261209-not-hardware-tested"
+}
