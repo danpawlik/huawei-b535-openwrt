@@ -1,7 +1,7 @@
 """Fresh USB RAM maintenance entry for the native file installer.
 
 Offline --check verifies pinned asset bytes on this host.
---boot-ram is an explicit Windows operation. It uploads the existing approved
+--boot-ram is an explicit Windows/Linux host operation. It uploads the existing approved
 loader and RAM image, checks /owner plus the original 29-part map, and prepares
 read-only views. It does not publish firmware, reboot, or mutate NAND.
 """

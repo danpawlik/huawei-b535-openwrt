@@ -1,7 +1,6 @@
 """Engine-process exclusion, independent of GUI lifetime and release directory.
 
-Windows uses one machine-wide named mutex. Non-Windows flock exists solely for
-portable process-lifetime regressions; live engine actions still require Windows.
+Windows uses one machine-wide named mutex; Linux uses an flock file.
 Nested entry points may join only on the current owning thread. Never pass an
 inherited environment flag to bypass acquisition in a new process.
 """

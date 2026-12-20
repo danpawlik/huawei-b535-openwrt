@@ -10,6 +10,7 @@
 - [lte/](lte/) — модули ltev41ro и b535_wwan, обработка LCACELLQRY, диагностика RX и тесты.
 - [openwrt/](openwrt/) — текстовые файлы корневой системы, настройки, LuCI и служебные скрипты.
 - [windows/](windows/) — WinForms, Python-движок установщика, файлы установки USB-драйверов и утилиты.
+- [linux/](linux/) — консольный установщик для Linux (Python) и правило udev; использует тот же движок и пакет прошивки, что и Windows-комплект.
 - [release-tools/](release-tools/) — скрипты сборки образа, упаковки и манифест r4.
 
 Скрипты релизной сборки сохранены из рабочего дерева и могут требовать адаптации путей и подготовленных входных файлов. Готовые бинарные компоненты поставляются в ZIP релиза. Исходники сторонних бинарных компонентов, отсутствующие в рабочем дереве, здесь не представлены.
@@ -24,6 +25,7 @@ OpenWrt 4.14 for the Huawei B535-232a with stock SP12 firmware and kernel 4.14.2
 - [lte/](lte/) — ltev41ro and b535_wwan modules, LCACELLQRY handling, RX diagnostics and tests.
 - [openwrt/](openwrt/) — text files of the root filesystem, settings, LuCI and service scripts.
 - [windows/](windows/) — WinForms GUI, Python installer engine, USB driver setup files and tools.
+- [linux/](linux/) — terminal Linux installer (Python) and udev rule; it reuses the same installer engine and firmware package as the Windows kit.
 - [release-tools/](release-tools/) — image build scripts, packaging scripts and the r4 manifest.
 
 The release build scripts were saved from the working tree and may need path and input adjustments. Prebuilt binary components are distributed in the release ZIP. Sources for third-party binary components that are not present in the working tree are not included here.

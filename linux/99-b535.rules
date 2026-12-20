@@ -1,0 +1,3 @@
+# Huawei B535 USB-boot ROM (12d1:1443) and RAM fastboot (12d1:36dd)
+SUBSYSTEM=="usb", ATTR{idVendor}=="12d1", ATTR{idProduct}=="1443", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="12d1", ATTR{idProduct}=="36dd", TAG+="uaccess"

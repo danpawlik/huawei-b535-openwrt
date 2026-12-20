@@ -613,6 +613,50 @@ def _upload_libusb(blocks):
     if port != LIBUSB_ROM:
         import serial"""),
 ])
+# Linux installer: skip the vendor serial path (the option tty driver mangles ROM
+# framing) and always use libusb; detach a bound kernel driver before RAM fastboot.
+patch('native_usb.py', [
+    ("import binascii, json, pathlib, struct, time", "import binascii, json, os, pathlib, struct, time"),
+    ("""def rom_ports():
+    try:
+        from serial.tools.list_ports import comports
+        ports = [p.device for p in comports() if p.vid == 0x12d1 and p.pid == 0x1443]
+    except Exception:
+        ports = []
+    if ports:
+        return ports""",
+     """def rom_ports():
+    ports = []
+    if os.name == 'nt':
+        try:
+            from serial.tools.list_ports import comports
+            ports = [p.device for p in comports() if p.vid == 0x12d1 and p.pid == 0x1443]
+        except Exception:
+            ports = []
+    if ports:
+        return ports"""),
+    ("""    import usb.util
+    image=pathlib.Path(image_path).read_bytes()""",
+     """    import usb.core, usb.util
+    image=pathlib.Path(image_path).read_bytes()"""),
+    ("""    try:
+        usb.util.claim_interface(dev,0)""",
+     """    try:
+        try:
+            if dev.is_kernel_driver_active(0): dev.detach_kernel_driver(0)
+        except (NotImplementedError, usb.core.USBError):
+            pass
+        usb.util.claim_interface(dev,0)"""),
+])
+# Linux installer: backend_bridge allows non-Windows hosts now that native_runtime,
+# native_usb and operation_lock have Linux paths.
+patch('../backend_bridge.py', [
+    ("if not safety.reviewed() or not safety.approvals().get('allow_readonly') or os.name!='nt':return {'ok':False,'blocked':True}",
+     "if not safety.reviewed() or not safety.approvals().get('allow_readonly'):return {'ok':False,'blocked':True}"),
+    ("if not safety.reviewed() or os.name!='nt' or not safety.approvals().get('allow_readonly'):return {'ok':False,'blocked':True}",
+     "if not safety.reviewed() or not safety.approvals().get('allow_readonly'):return {'ok':False,'blocked':True}"),
+    ("import ast,json,os,subprocess,sys,threading", "import ast,json,subprocess,sys,threading"),
+])
 # Huawei RAM fastboot loader (ROM component 2) reports odd string-descriptor lengths
 # (21/19 bytes of UTF-16). Windows re-enumerates on them and fails start (code 10,
 # 0xC000000E) with every driver. Fix only the two length immediates: 21->20, 19->18.

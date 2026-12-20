@@ -1,15 +1,17 @@
-"""Windows COM ROM upload and libusb/WinUSB RAM-only fastboot."""
-import binascii, json, pathlib, struct, time
+"""Windows/Linux COM/libUSB ROM upload and libusb RAM-only fastboot."""
+import binascii, json, os, pathlib, struct, time
 
 LIBUSB_ROM = 'usb:12d1:1443'
 
 
 def rom_ports():
-    try:
-        from serial.tools.list_ports import comports
-        ports = [p.device for p in comports() if p.vid == 0x12d1 and p.pid == 0x1443]
-    except Exception:
-        ports = []
+    ports = []
+    if os.name == 'nt':
+        try:
+            from serial.tools.list_ports import comports
+            ports = [p.device for p in comports() if p.vid == 0x12d1 and p.pid == 0x1443]
+        except Exception:
+            ports = []
     if ports:
         return ports
     try:
@@ -113,12 +115,16 @@ def validate_image(image):
         raise RuntimeError('RAM address/size guard failed')
 
 def boot(image_path):
-    import usb.util
+    import usb.core, usb.util
     image=pathlib.Path(image_path).read_bytes(); validate_image(image)
     found=devices('36dd')
     if len(found)!=1: raise RuntimeError('Expected one Huawei 12d1:36dd device')
     dev=found[0]
     try:
+        try:
+            if dev.is_kernel_driver_active(0): dev.detach_kernel_driver(0)
+        except (NotImplementedError, usb.core.USBError):
+            pass
         usb.util.claim_interface(dev,0)
         def tx(data):
             if dev.write(1,data,timeout=5000)!=len(data): raise RuntimeError('Short RAM USB write')

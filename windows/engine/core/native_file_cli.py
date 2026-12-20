@@ -1,4 +1,4 @@
-"""Windows-facing CLI for the native file release engine.
+"""CLI for the native file release engine.
 
 validate and every command without --apply stay on this host.
 Live preflight is read-only on the device. backup writes the PC copies only.

@@ -1,5 +1,5 @@
 """Frozen CLI adapter; CLI owns hardware lease. No outer hardware mutex."""
-import ast,json,os,subprocess,sys,threading
+import ast,json,subprocess,sys,threading
 from pathlib import Path
 import safety_state as safety
 import restore_binding
@@ -40,7 +40,7 @@ def parsed(result,command):
  return body
 STAGES=('rom_found','rom_upload','fastboot_found','ram_image','waiting_lan','lan_up')
 def boot(request):
- if not safety.reviewed() or not safety.approvals().get('allow_readonly') or os.name!='nt':return {'ok':False,'blocked':True}
+ if not safety.reviewed() or not safety.approvals().get('allow_readonly'):return {'ok':False,'blocked':True}
  token=request['session_id'];root=safety.protect(safety.session_dir(token))
  if (root/'state.json').exists():raise ValueError('Session already exists')
  release=root/'boot-released';release.unlink(missing_ok=True)
@@ -87,7 +87,7 @@ def live(request,package=None):
  mode=request['mode']
  if mode=='USBPrepare':return boot(request)
  command={'NativePreflight':'preflight','BackUp':'backup','Install':'install','Restore':'restore'}[mode]
- if not safety.reviewed() or os.name!='nt' or not safety.approvals().get('allow_readonly'):return {'ok':False,'blocked':True}
+ if not safety.reviewed() or not safety.approvals().get('allow_readonly'):return {'ok':False,'blocked':True}
  if command in ('install','restore') and not safety.boundary():return {'ok':False,'blocked':True}
  state=safety.load(request['session_id'])
  if state.get('owner') is not True or state.get('core_sha256')!=safety.tree_digest():return {'ok':False,'blocked':True}

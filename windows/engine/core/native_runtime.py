@@ -1,4 +1,4 @@
-"""Explicit bootstrap for the Windows edition; never loaded by the Linux kit."""
+"""Runtime bootstrap for the Windows and Linux installers; never loaded by the offline kit."""
 import contextlib, ctypes, os, socket, struct, subprocess
 from resilient_output import install as install_resilient_output
 install_resilient_output()
