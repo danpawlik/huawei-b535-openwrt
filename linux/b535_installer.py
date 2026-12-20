@@ -9,6 +9,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import subprocess
 import sys
 import threading
@@ -60,10 +61,27 @@ def fail(what, result):
 
 def run_engine(request, on_event=None):
     try:
+        ERROR_FILE.unlink(missing_ok=True)
+    except OSError:
+        pass
+    previous_sigint = None
+    try:
+        previous_sigint = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    except ValueError:
+        pass
+    try:
+        return _run_engine(request, on_event)
+    finally:
+        if previous_sigint is not None:
+            signal.signal(signal.SIGINT, previous_sigint)
+
+
+def _run_engine(request, on_event):
+    try:
         child = subprocess.Popen(
             [sys.executable, '-u', str(ENGINE)], cwd=str(ROOT),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, encoding='utf-8', errors='replace')
+            text=True, encoding='utf-8', errors='replace', start_new_session=True)
     except OSError as exc:
         log('Cannot start installer engine: ' + str(exc))
         return None
@@ -213,13 +231,17 @@ def restore(session):
     for index, folder in enumerate(folders, 1):
         print('%d) %s' % (index, folder.name))
     choice = input('Choose backup number or folder name: ').strip()
+    base = BACKUP_ROOT.resolve()
     if choice.isdigit() and 1 <= int(choice) <= len(folders):
         folder = folders[int(choice) - 1]
     else:
         folder = BACKUP_ROOT / choice
+    if folder.is_symlink() or not folder.is_dir() or folder.resolve().parent != base:
+        log('Not a valid installer backup folder (or it is the current session).')
+        return False
     name = folder.name
     token = name[-32:] if len(name) >= 32 else ''
-    if not re.fullmatch('[0-9a-f]{32}', token) or token == session or not folder.is_dir():
+    if not re.fullmatch('[0-9a-f]{32}', token) or token == session:
         log('Not a valid installer backup folder (or it is the current session).')
         return False
     if input('Restore the router to backup %s? All installer changes will be reverted. [y/N]: '

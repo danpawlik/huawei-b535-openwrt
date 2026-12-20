@@ -8,7 +8,9 @@ run from this repository and engine/ is absent.
 import hashlib
 import importlib.util
 import json
+import os
 import shutil
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -31,6 +33,10 @@ if not (ENGINE / 'core').is_dir() or not (W / 'linux' / 'b535_installer.py').is_
 shutil.rmtree(OUT, ignore_errors=True)
 OUT.mkdir(parents=True)
 shutil.copytree(ENGINE, OUT / 'engine', ignore=shutil.ignore_patterns('__pycache__', '*.pyc', 'approvals.json'))
+bridge = (OUT / 'engine' / 'backend_bridge.py').read_text()
+worker = (OUT / 'engine' / 'usb_worker.py').read_text()
+if 'minimal_backup' not in bridge or "'stage'" not in worker:
+    raise SystemExit('engine/ is not the final r4 engine (missing minimal backup or stage support)')
 shutil.copytree(RELEASE, OUT / 'firmware')
 shutil.copy2(W / 'linux' / 'b535_installer.py', OUT / 'b535-installer.py')
 (OUT / 'b535-installer.py').chmod(0o755)
@@ -65,6 +71,8 @@ approvals = {
     'core_sha256': digest, 'root_squashfs_sha256': m.get('root_squashfs_sha256'),
     'launch_sha256': m.get('launch_sha256'), 'linux_installer_physically_tested': False,
     'hardware_installed': False, 'scope': approvals['scope']}, indent=2) + '\n')
+env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
+subprocess.run([sys.executable, str(OUT / 'b535-installer.py'), '--check'], env=env, check=True)
 files = {p.relative_to(OUT).as_posix(): H(p.read_bytes()) for p in sorted(OUT.rglob('*'))
          if p.is_file() and not p.relative_to(OUT).as_posix().startswith('runtime/')}
 (OUT / 'files-sha256.json').write_text(json.dumps(files, indent=1) + '\n')
